@@ -10,6 +10,7 @@ import {
   deleteContact,
   getContactTimeline,
   getContactSummary,
+  getContactFollowUpEmail,
   ApiError,
 } from '@/lib/api-client';
 import { AppShell } from '@/components/app-shell';
@@ -18,6 +19,9 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { EntityTimeline } from '@/components/activities/entity-timeline';
 import { AiSummaryCard } from '@/components/ai/ai-summary-card';
+import { AiAssistantCard } from '@/components/ai/ai-assistant-card';
+import { EmailDraftContent } from '@/components/ai/email-draft-content';
+import { Mail } from 'lucide-react';
 
 export default function ViewContactPage({
   params,
@@ -136,6 +140,17 @@ export default function ViewContactPage({
                 accessToken={session.accessToken}
                 entityId={id}
                 fetchSummary={getContactSummary}
+              />
+            )}
+
+            {session && (
+              <AiAssistantCard
+                accessToken={session.accessToken}
+                entityId={id}
+                title="Draft Follow-up Email"
+                icon={Mail}
+                fetchResult={getContactFollowUpEmail}
+                renderResult={(result) => <EmailDraftContent result={result} />}
               />
             )}
 

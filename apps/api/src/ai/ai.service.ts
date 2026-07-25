@@ -1,11 +1,17 @@
 import { Injectable, Logger, NotImplementedException } from '@nestjs/common';
-import type { AiSummaryResponse } from '@agentcrm/types';
+import type {
+  AiEmailDraftResponse,
+  AiRecommendationResponse,
+  AiSummaryResponse,
+} from '@agentcrm/types';
 import { AiConfigService } from './config/ai-config.service';
 import { ModelRouterService } from './model-router/model-router.service';
 import { PromptRegistryService } from './prompts/prompt-registry.service';
 import { PromptBuilderService } from './prompts/prompt-builder.service';
 import { AiProviderError } from './errors/ai-provider.error';
 import { parseAiSummaryContent } from './utils/parse-ai-summary.util';
+import { parseAiRecommendationContent } from './utils/parse-ai-recommendation.util';
+import { parseAiEmailContent } from './utils/parse-ai-email.util';
 import { AI_LAYER_VERSION } from './ai.constants';
 import { AiHealthResponseDto } from './dto/ai-health-response.dto';
 
@@ -64,11 +70,88 @@ export class AiService {
    * id) and outcome/timing are logged, per the sprint's "never log
    * prompts containing customer data" requirement.
    */
-  async generateSummary(
+  generateSummary(
     templateId: string,
     variables: Record<string, string>,
     context: AiGenerationContext,
   ): Promise<AiSummaryResponse> {
+    return this.generateStructured(
+      templateId,
+      variables,
+      context,
+      'summary',
+      parseAiSummaryContent,
+      'AI summary unavailable.',
+    );
+  }
+
+  /**
+   * Same contract as `generateSummary`, different output shape (Sprint
+   * 8 — AI Sales Assistant): a single recommendation
+   * (title/summary/reasoning/actions) rather than a status digest. Used
+   * by `deal-next-action`, `deal-coaching`, `deal-risk-analysis`, and
+   * `deal-followup` — four prompts, one shape, one parser.
+   */
+  generateRecommendation(
+    templateId: string,
+    variables: Record<string, string>,
+    context: AiGenerationContext,
+  ): Promise<AiRecommendationResponse> {
+    return this.generateStructured(
+      templateId,
+      variables,
+      context,
+      'recommendation',
+      parseAiRecommendationContent,
+      'AI recommendation unavailable.',
+    );
+  }
+
+  /**
+   * Same contract again, `{subject, body}` shape — the one Sprint 8
+   * endpoint that drafts prose instead of a recommendation. Per
+   * docs/01_PRD.md FR-8/FR-15, this is a draft only: the frontend never
+   * sends it, a human copies and sends it themselves.
+   */
+  generateEmailDraft(
+    templateId: string,
+    variables: Record<string, string>,
+    context: AiGenerationContext,
+  ): Promise<AiEmailDraftResponse> {
+    return this.generateStructured(
+      templateId,
+      variables,
+      context,
+      'email draft',
+      parseAiEmailContent,
+      'AI draft unavailable.',
+    );
+  }
+
+  /**
+   * The one place PromptRegistry → PromptBuilder → ModelRouter →
+   * Provider → validate is actually wired up — every public
+   * `generate*` method above is a one-line call into this. Extracted
+   * once three call sites (Sprint 7's `generateSummary` plus this
+   * sprint's two new methods) would otherwise have triplicated the same
+   * try/catch/logging shape; the *parsing* still differs per method
+   * (that's the `parse` parameter), which is the only real difference
+   * between "a summary," "a recommendation," and "an email draft."
+   *
+   * `label` only affects log line text (`"summary ok"` vs
+   * `"recommendation ok"`) — never anything semantic.
+   */
+  private async generateStructured<T extends object>(
+    templateId: string,
+    variables: Record<string, string>,
+    context: AiGenerationContext,
+    label: string,
+    parse: (raw: string) => T,
+    unavailableMessage: string,
+  ): Promise<
+    | ({ status: 'ok'; generatedAt: string; model: string } & T)
+    | { status: 'unavailable'; message: string }
+  > {
     const startedAt = Date.now();
     const template = this.promptRegistry.get(templateId); // unknown id = caller bug, let it throw (500)
     const messages = this.promptBuilder.build(template, variables); // missing variable = caller bug, let it throw (500)
@@ -90,10 +173,10 @@ export class AiService {
         responseFormat: template.responseFormat,
       });
 
-      const parsed = parseAiSummaryContent(completion.content);
+      const parsed = parse(completion.content);
 
       this.logger.log(
-        `summary ok template=${templateId} entity=${context.entityType}:${context.entityId} provider=${provider.name} durationMs=${Date.now() - startedAt}`,
+        `${label} ok template=${templateId} entity=${context.entityType}:${context.entityId} provider=${provider.name} durationMs=${Date.now() - startedAt}`,
       );
 
       return {
@@ -105,9 +188,9 @@ export class AiService {
     } catch (err) {
       const reason = this.describeFailure(err);
       this.logger.warn(
-        `summary unavailable template=${templateId} entity=${context.entityType}:${context.entityId} reason=${reason} durationMs=${Date.now() - startedAt}`,
+        `${label} unavailable template=${templateId} entity=${context.entityType}:${context.entityId} reason=${reason} durationMs=${Date.now() - startedAt}`,
       );
-      return { status: 'unavailable', message: 'AI summary unavailable.' };
+      return { status: 'unavailable', message: unavailableMessage };
     }
   }
 

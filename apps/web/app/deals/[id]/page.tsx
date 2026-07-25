@@ -10,6 +10,10 @@ import {
   getDeal,
   getDealTimeline,
   getDealSummary,
+  getDealNextAction,
+  getDealCoaching,
+  getDealFollowUp,
+  getDealRiskAnalysis,
   getPipeline,
   moveDeal,
   ApiError,
@@ -28,6 +32,14 @@ import {
 import { DealPriorityBadge } from '@/components/deals/deal-priority-badge';
 import { EntityTimeline } from '@/components/activities/entity-timeline';
 import { AiSummaryCard } from '@/components/ai/ai-summary-card';
+import { AiAssistantCard } from '@/components/ai/ai-assistant-card';
+import { RecommendationContent } from '@/components/ai/recommendation-content';
+import {
+  Target,
+  GraduationCap,
+  ShieldAlert,
+  CalendarClock,
+} from 'lucide-react';
 import { formatCurrency } from '@/lib/format';
 
 const STATUS_VARIANT: Record<Deal['status'], 'secondary' | 'outline'> = {
@@ -227,6 +239,56 @@ export default function DealDetailsPage({
                 entityId={id}
                 fetchSummary={getDealSummary}
               />
+            )}
+
+            {session && (
+              <div className="flex flex-col gap-3">
+                <h2 className="text-sm font-medium text-muted-foreground">
+                  AI Sales Assistant
+                </h2>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <AiAssistantCard
+                    accessToken={session.accessToken}
+                    entityId={id}
+                    title="Next Best Action"
+                    icon={Target}
+                    fetchResult={getDealNextAction}
+                    renderResult={(result) => (
+                      <RecommendationContent result={result} />
+                    )}
+                  />
+                  <AiAssistantCard
+                    accessToken={session.accessToken}
+                    entityId={id}
+                    title="Sales Coaching"
+                    icon={GraduationCap}
+                    fetchResult={getDealCoaching}
+                    renderResult={(result) => (
+                      <RecommendationContent result={result} />
+                    )}
+                  />
+                  <AiAssistantCard
+                    accessToken={session.accessToken}
+                    entityId={id}
+                    title="Risk Analysis"
+                    icon={ShieldAlert}
+                    fetchResult={getDealRiskAnalysis}
+                    renderResult={(result) => (
+                      <RecommendationContent result={result} />
+                    )}
+                  />
+                  <AiAssistantCard
+                    accessToken={session.accessToken}
+                    entityId={id}
+                    title="Follow-up Suggestion"
+                    icon={CalendarClock}
+                    fetchResult={getDealFollowUp}
+                    renderResult={(result) => (
+                      <RecommendationContent result={result} />
+                    )}
+                  />
+                </div>
+              </div>
             )}
 
             {session && (

@@ -12,6 +12,7 @@ import { DealsModule } from './deals/deals.module';
 import { ActivitiesModule } from './activities/activities.module';
 import { AiModule } from './ai/ai.module';
 import { AiSummaryModule } from './ai-summary/ai-summary.module';
+import { AiSalesModule } from './ai-sales/ai-sales.module';
 import { HealthModule } from './health/health.module';
 
 @Module({
@@ -31,6 +32,7 @@ import { HealthModule } from './health/health.module';
     ActivitiesModule,
     AiModule,
     AiSummaryModule,
+    AiSalesModule,
     HealthModule,
   ],
 })

@@ -53,3 +53,53 @@ export interface AiSummaryUnavailable {
 }
 
 export type AiSummaryResponse = AiSummarySuccess | AiSummaryUnavailable;
+
+/**
+ * Structured AI Recommendation contract — Sprint 8 (AI Sales Assistant).
+ * Covers four endpoints that share one shape (Next Best Action, Sales
+ * Coaching, Risk Analysis, Follow-up Suggestion) — same discriminated-
+ * union pattern as `AiSummaryResponse`, deliberately a different shape
+ * (title/summary/reasoning/actions vs. summary/highlights/risks/
+ * recommendations) because a recommendation is a single point-in-time
+ * suggestion with a stated rationale, not a status digest.
+ */
+export interface AiRecommendationSuccess {
+  status: 'ok';
+  title: string;
+  summary: string;
+  reasoning: string[];
+  actions: string[];
+  generatedAt: string;
+  model: string;
+}
+
+export interface AiRecommendationUnavailable {
+  status: 'unavailable';
+  message: string;
+}
+
+export type AiRecommendationResponse =
+  AiRecommendationSuccess | AiRecommendationUnavailable;
+
+/**
+ * Structured AI Email Draft contract — Sprint 8, `GET
+ * /ai/sales/contacts/:id/email`. A draft only — per
+ * docs/01_PRD.md FR-15/FR-8, AI-drafted emails are copy-to-clipboard and
+ * manually sent by a human; nothing in this codebase sends email on a
+ * user's behalf.
+ */
+export interface AiEmailDraftSuccess {
+  status: 'ok';
+  subject: string;
+  body: string;
+  generatedAt: string;
+  model: string;
+}
+
+export interface AiEmailDraftUnavailable {
+  status: 'unavailable';
+  message: string;
+}
+
+export type AiEmailDraftResponse =
+  AiEmailDraftSuccess | AiEmailDraftUnavailable;

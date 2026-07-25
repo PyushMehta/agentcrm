@@ -2,28 +2,28 @@
 
 An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 
-> **Status:** Sprint 7 — AI Summaries. Multi-tenant auth (Sprint 1),
+> **Status:** Sprint 8 — AI Sales Assistant. Multi-tenant auth (Sprint 1),
 > Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3), Activities &
 > Timeline (Sprint 4), a full sales pipeline with Kanban board (Sprint
-> 5), the AI provider/prompt/tool architecture (Sprint 6), and now the
-> first feature that actually generates AI output: structured JSON
-> summaries — Executive Summary, Highlights, Risks, Recommendations —
-> for a Contact, Company, Deal, Pipeline, or Activity, rendered as an
-> "AI Summary" card on each one's detail page. The one Provider with a
-> real implementation is `LocalModelProvider`, talking to a
-> **locally-running Ollama server** running **Qwen3 4B** — no paid API,
-> no API key, runs entirely on your machine (see
-> [AI Summaries](#ai-summaries) below for why, and for setup).
-> OpenAI/Claude/Gemini remain the same `NotImplementedException` stubs
-> from Sprint 6; nothing about the provider abstraction changed to make
-> this work — switching to a real hosted provider later is still a
-> config change (`AI_PROVIDER=...`), never a rewrite. **Still no chat,
-> tool calling, agents, LangGraph, RAG, embeddings, memory, or
-> streaming** — one generation flow (Controller → \*SummaryService →
-> AiService → PromptRegistry/PromptBuilder → ModelRouter → Provider →
-> validated JSON), reused five times. See [`docs/`](docs/) for product
-> and architecture documentation, starting with
-> [`docs/01_PRD.md`](docs/01_PRD.md).
+> 5), the AI provider/prompt/tool architecture (Sprint 6), structured AI
+> Summaries for every record type (Sprint 7), and now AI-assisted sales
+> recommendations: **Next Best Action**, **Sales Coaching**, **Risk
+> Analysis**, and a **Follow-up Suggestion** for any Deal, plus a
+> **Draft Follow-up Email** for any Contact — each a structured,
+> validated JSON response rendered as an "AI Sales Assistant" card.
+> Same provider as Sprint 7 (`LocalModelProvider` → a locally-running
+> Ollama server running Qwen3 4B, no paid API, no API key) and the exact
+> same generation chain, extended rather than duplicated: `AiService`
+> gained two sibling methods (`generateRecommendation`,
+> `generateEmailDraft`) alongside Sprint 7's `generateSummary`, all
+> three sharing one internal implementation. **Still no chat, agents,
+> LangGraph, tool execution, RAG, embeddings, memory, streaming, or
+> background jobs** — five more prompts through the same
+> Controller → Business-layer Service → AiService → PromptRegistry →
+> PromptBuilder → ModelRouter → Provider chain Sprint 7 established, not
+> a new architecture. See [AI Sales Assistant](#ai-sales-assistant)
+> below and [`docs/`](docs/) for product and architecture documentation,
+> starting with [`docs/01_PRD.md`](docs/01_PRD.md).
 
 ## Stack
 
@@ -1139,6 +1139,197 @@ failure is never retried, since retrying wouldn't help.
 - **Summary length is bounded** on the way out (`parseAiSummaryContent`
   — see Structured output above), regardless of what a model returns.
 
+## AI Sales Assistant
+
+Sprint 8. Where Sprint 7 answers "what's the state of this record" (a
+passive status digest), this sprint answers "what should I do about
+it" — a single actionable suggestion with stated reasoning, or a
+ready-to-review email draft. Five endpoints, `apps/api/src/ai-sales/`:
+
+```
+Controller (AiSalesController — one line per route)
+       │
+       ▼
+SalesAssistantService (one class, five public methods — see "Why one
+       │                service, not five" below)
+       ▼
+AiService.generateRecommendation(...) / .generateEmailDraft(...)
+       │
+       ├──▶ PromptRegistryService.get(templateId)
+       ├──▶ PromptBuilderService.build(template, variables)
+       ├──▶ ModelRouterService.resolve()          → LocalModelProvider
+       ├──▶ provider.complete({..., responseFormat: 'json_object'})
+       └──▶ parseAiRecommendationContent / parseAiEmailContent
+              → validated {title, summary, reasoning, actions}
+              → validated {subject, body}
+```
+
+Never bypassed: `SalesAssistantService` cannot reach `ModelRouterService`
+or any `AIProvider` — the only AI-layer class it knows about is
+`AiService`, exactly as `AiSummaryModule`'s services couldn't in Sprint 7.
+
+### Why one service, not five
+
+Sprint 7 has five `*SummaryService` classes because its five endpoints
+gather five genuinely different context shapes (a Contact's context
+looks nothing like a Pipeline's). Four of this sprint's five endpoints
+— Next Best Action, Sales Coaching, Risk Analysis, Follow-up Suggestion
+— are the same question asked four different ways about the _same_ Deal
+context. `SalesAssistantService.buildDealContext` assembles that context
+exactly once per request; `getNextAction`/`getCoaching`/
+`getFollowUpSuggestion`/`getRiskAnalysis` are each a two-line wrapper
+around it that only differs in which `PromptTemplate` it hands to
+`AiService`. Five thin classes here would each just delegate to a
+shared free function anyway — one class with five small public methods
+is the honest structure for this shape of problem, not a rule applied
+uniformly regardless of what the endpoints actually need.
+
+### Extending AiService, not duplicating it
+
+`AiService.generateSummary` (Sprint 7) rendered a template, called the
+Provider, and parsed the result — the exact shape `generateRecommendation`
+and `generateEmailDraft` need too, with only the _parser_ differing (a
+recommendation has `title`/`summary`/`reasoning`/`actions`; an email has
+`subject`/`body`). Rather than triplicate that shape, `AiService` now
+has one private `generateStructured<T>(templateId, variables, context,
+label, parse, unavailableMessage)` helper — `generateSummary` was
+rewritten to call it too, with **zero change to its public signature or
+behavior** (verified: same `AiSummaryResponse` return type, same log
+line prefix, same five Sprint 7 callers untouched). This is an internal
+simplification of a file this project already owns end-to-end, not a
+refactor of unrelated code.
+
+### Prompts
+
+Five new templates (`apps/api/src/ai/prompts/templates/`):
+`deal-next-action`, `deal-coaching`, `deal-risk-analysis`,
+`deal-followup`, `contact-followup-email`. The four deal-scoped
+templates share one canonical user-prompt body and required-variable
+list (`prompts/deal-context-template.ts`) — they differ **only** in
+`systemPrompt` (the "lens" applied to the same facts: "recommend the
+next action" vs. "coach the rep" vs. "assess the risk" vs. "suggest a
+follow-up"), never in what data they're given. Two new shared
+instruction blocks (`json-recommendation-instructions.ts`,
+`json-email-instructions.ts`) do for these five templates what Sprint
+7's `json-summary-instructions.ts` did for its five — one canonical
+JSON-contract wording, not five copies that can drift.
+
+Sprint 6's unused `sales-coaching`/`next-best-action` text-format
+templates are left in place, superseded in spirit by this sprint's
+richer, structured-JSON `deal-coaching`/`deal-next-action` but not
+deleted — nothing asked for their removal, and the registry is additive
+by design.
+
+### Context building
+
+| Endpoint                                                              | Reuses (via `SalesAssistantService.buildDealContext` / `buildContactEmailContext`)                                                                                                                                                                                                                    |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Next Best Action, Sales Coaching, Risk Analysis, Follow-up Suggestion | `DealsService.findOne`, `PipelinesService.findOne` (for the Stage's name — `DealResponseDto` only carries `stageId`), `ActivitiesService.getDealTimeline` (capped at 5), `ContactsService.findOne` (for the primary Contact's `jobTitle` — `Deal.primaryContact`'s embedded summary doesn't carry it) |
+| Draft Follow-up Email                                                 | `ContactsService.findOne`, `DealsService.findAll` (`primaryContactId` filter, capped at 5, any status), `ActivitiesService.getContactTimeline` (capped at 5)                                                                                                                                          |
+
+**"Company summary" / "Contact summary" / "recent AI summary if
+available" — a deliberate scope decision, not an oversight.** The
+brief's context-building spec named these, but two things make a
+literal reading the wrong call here: (1) Sprint 7 established that
+summaries are **never persisted** ("Nothing here persists anything yet"
+— see AI Summaries §Database above), so there is no stored "recent AI
+summary" artifact to fetch — "if available" evaluates to _never_
+available in this architecture, today. (2) Triggering a live
+`ContactSummaryService`/`CompanySummaryService` call _inside_ this
+sprint's context-gathering, just to summarize the summary's input data,
+would chain two 15-30s local-model generations into one request and
+start to resemble multi-step agent orchestration — exactly what this
+sprint's brief explicitly excludes ("Do NOT introduce: ... Agents").
+Instead, the same underlying **facts** a Company/Contact summary would
+be built from (industry, deal counts, recent activity) are gathered
+directly as plain data, the same way Sprint 7's own `*SummaryService`
+classes gather them — no nested AI call, no chained latency, no
+agent-shaped recursion.
+
+### Frontend
+
+One reusable component, `components/ai/ai-assistant-card.tsx`
+(`AiAssistantCard`), generic over the result shape via a `renderResult`
+render-prop — the four recommendation endpoints share one content
+renderer (`RecommendationContent`: title, summary, Reasoning bullets,
+Actions bullets), the email endpoint gets its own
+(`EmailDraftContent`: subject, body, a **Copy to clipboard** button —
+no send button exists anywhere in this app, per
+[`docs/01_PRD.md`](docs/01_PRD.md) FR-8/FR-15, an AI-drafted email is a
+draft a human reviews and sends themselves).
+
+**Click-to-generate, not fetch-on-mount — the one deliberate departure
+from Sprint 7's `AiSummaryCard` pattern.** `AiSummaryCard` fetches
+immediately because at most one appears per page. A Deal's details page
+embeds **four** `AiAssistantCard`s at once; auto-firing four concurrent
+generations against a single CPU-bound local model (~15-30s each, and
+Ollama serializes rather than parallelizes them) would mean up to two
+minutes of unrequested background load every time anyone opens a deal,
+for content a rep may not even look at. `AiAssistantCard` starts idle
+with a **Generate** button; clicking it is what starts the skeleton →
+result cycle, and each card's loading state is independent — verified
+live: clicking "Next Best Action" shows only that card's skeleton while
+the other three stay idle with their own Generate buttons untouched
+(see screenshots in Verification below). This is the sprint's own
+"Limit context... Performance" instruction applied to _when_ generation
+happens, not just how much context goes into it.
+
+Embedded: `/deals/[id]` gets an "AI Sales Assistant" section (a
+responsive 2-column grid: Next Best Action, Sales Coaching, Risk
+Analysis, Follow-up Suggestion) below the Sprint 7 AI Summary card;
+`/contacts/[id]` gets a "Draft Follow-up Email" card below its AI
+Summary card.
+
+### API
+
+| Endpoint                                | Does                                                                                    |
+| --------------------------------------- | --------------------------------------------------------------------------------------- |
+| `GET /ai/sales/deals/:id/next-action`   | Structured recommendation: the single next action to take on a Deal.                    |
+| `GET /ai/sales/deals/:id/coaching`      | Structured recommendation: sales coaching — biggest risk to closing, concrete guidance. |
+| `GET /ai/sales/deals/:id/follow-up`     | Structured recommendation: how and when to follow up on a Deal.                         |
+| `GET /ai/sales/deals/:id/risk-analysis` | Structured recommendation: primary risk factors and mitigations.                        |
+| `GET /ai/sales/contacts/:id/email`      | `{subject, body}` — a follow-up email draft for a Contact. Draft only, never sent.      |
+
+All five: valid access token required, Organization-scoped (404 for a
+wrong-org or nonexistent id, same as every other `:id` route), rate-limited
+(`@nestjs/throttler`, 20 requests/minute/IP, `AiSalesModule`'s own
+`ThrottlerModule.forRoot` — a separate limiter from `AiSummaryModule`'s,
+scoped to `AiSalesController` only).
+
+```bash
+curl http://localhost:4000/ai/sales/deals/$DEAL_ID/next-action -H "Authorization: Bearer $TOKEN"
+# {"status":"ok","title":"Follow up on pricing call","summary":"...",
+#  "reasoning":["..."],"actions":["..."],"generatedAt":"...","model":"qwen3:4b"}
+```
+
+### Error handling & security
+
+Identical strategy to Sprint 7, extended to two more response shapes:
+any AI-layer failure (`AiProviderError`, or a stub Provider's
+`NotImplementedException`) is caught inside `AiService.generateStructured`
+and returned as `{"status": "unavailable", "message": "..."}` with an
+ordinary `200` — never a `500`. Verified twice, live: stopping Ollama
+mid-session degraded both a recommendation and the email draft cleanly;
+separately, a genuine malformed-JSON response from the local model
+(observed once under heavy system memory pressure during testing) was
+caught by `parseAiRecommendationContent`/`parseAiEmailContent` and
+surfaced as the same clean "unavailable" UI with a working Retry button
+— exactly the "never trust model responses" validation this sprint
+asked for, exercised by a real model mistake, not a simulated one. No
+prompt or response content is ever logged (same discipline as Sprint 7);
+every context-gathering call is Organization-scoped; output length is
+bounded (`title` ≤120 chars, recommendation `summary` ≤800 chars, email
+`subject` ≤150 chars, email `body` ≤3000 chars — see
+`apps/api/src/ai/utils/text-clamp.util.ts`, shared by all three
+`parse-ai-*.util.ts` validators including Sprint 7's).
+
+### Database
+
+**No schema change, same as Sprint 7 and for the same reason** —
+recommendations and email drafts are computed fresh per request and
+never persisted; there is no "past recommendations" feature to back
+with a table.
+
 ## Frontend pages
 
 All under `apps/web/app/`, all requiring a logged-in session except
@@ -1149,7 +1340,7 @@ All under `apps/web/app/`, all requiring a logged-in session except
 | `/login`, `/register`   | Minimal auth bridge — not one of Sprint 2's explicitly listed pages, but a hard prerequisite for the Contacts pages to be reachable at all (see the Sprint 2 implementation report for why).                                                          |
 | `/contacts`             | List — search box, status/source filters, sortable column headers, pagination, linked Company column.                                                                                                                                                 |
 | `/contacts/new`         | Create contact form. Supports `?companyId=` to pre-select a Company (used by the "Add contact" quick action on a Company's detail page).                                                                                                              |
-| `/contacts/[id]`        | View a single contact, including its linked Company (if any).                                                                                                                                                                                         |
+| `/contacts/[id]`        | View a single contact, including its linked Company (if any) — now also embeds AI Summary (Sprint 7) and a "Draft Follow-up Email" AI Assistant card (Sprint 8).                                                                                      |
 | `/contacts/[id]/edit`   | Edit form, pre-filled.                                                                                                                                                                                                                                |
 | `/companies`            | List — search box, industry filter, sortable column headers (name/employee count/created), pagination.                                                                                                                                                |
 | `/companies/new`        | Create company form, fields grouped into Company / Contact & web presence / Address / Description & notes sections.                                                                                                                                   |
@@ -1161,7 +1352,7 @@ All under `apps/web/app/`, all requiring a logged-in session except
 | `/activities/[id]/edit` | Edit form, pre-filled.                                                                                                                                                                                                                                |
 | `/deals`                | The **Kanban board** — the primary Deals surface, not a CRUD table. Pipeline switcher, search/owner/priority filters, drag-and-drop cards, collapsible columns, per-stage deal counts and totals, polished loading/empty/error states.                |
 | `/deals/new`            | Create deal form. Supports `?pipelineId=`/`?stageId=` (the Kanban column's "+" quick action) and `?companyId=`/`?primaryContactId=` to pre-select.                                                                                                    |
-| `/deals/[id]`           | Deal details — an inline Stage-move `Select` (moves the Deal the same way dragging its card would), all fields, and an embedded Timeline (see below).                                                                                                 |
+| `/deals/[id]`           | Deal details — an inline Stage-move `Select` (moves the Deal the same way dragging its card would), all fields, an embedded Timeline (see below), AI Summary (Sprint 7), and an "AI Sales Assistant" section with four AI Assistant cards (Sprint 8). |
 | `/deals/[id]/edit`      | Edit form, pre-filled. Does **not** show Pipeline/Stage fields — see `DealForm`'s `mode` prop and the README's Deals §Stage transitions.                                                                                                              |
 | `/pipelines`            | Pipeline Manager — create, archive/unarchive, delete, and jump to a Pipeline's board or settings.                                                                                                                                                     |
 | `/pipelines/new`        | Create pipeline form (name + description only — Stages are auto-seeded).                                                                                                                                                                              |
@@ -1283,6 +1474,32 @@ than five near-identical copies. See "Design choices" below.
   `load()` function; there's no separate "regenerate" vs. "retry"
   concept to keep in sync.
 
+**Design choices worth calling out (AI Assistant card, Sprint 8):**
+
+- **Click-to-generate, not fetch-on-mount** — the one deliberate
+  departure from `AiSummaryCard`'s pattern; see AI Sales Assistant
+  §Frontend above for the full reasoning (four cards on one page,
+  auto-firing all four would mean up to two minutes of unrequested
+  local-model load per page view).
+- **Generic over the result shape via a `renderResult` render-prop**,
+  not just over which entity/id it's fetching for (`AiSummaryCard` only
+  needed the latter, since all five Sprint 7 summaries share one
+  shape). `AiAssistantCard<T>` is reused for both the recommendation
+  shape (`RecommendationContent`) and the email shape
+  (`EmailDraftContent`) — two different renderers, one card chrome
+  (header, icon, idle/loading/error/success states).
+- **Independent per-card state** — each `AiAssistantCard` instance owns
+  its own `idle | loading` state and result; clicking "Generate" on one
+  of the four Deal-page cards never affects the other three. Verified
+  live via screenshot: after clicking "Next Best Action," only that
+  card shows its skeleton while Sales Coaching/Risk Analysis/Follow-up
+  Suggestion remain idle with their own untouched Generate buttons.
+- **Copy, never send** — `EmailDraftContent`'s only action is "Copy to
+  clipboard." There is no send button, and no email-sending capability
+  anywhere in this codebase to wire one to — per
+  [`docs/01_PRD.md`](docs/01_PRD.md) FR-8/FR-15, an AI-drafted email is
+  reviewed and sent by a human, not the system.
+
 The access token is held in memory only (React context), never
 `localStorage` — see `apps/web/lib/auth-context.tsx`. Built with shadcn/ui
 components (Table, Select, Card, Badge) on Tailwind CSS — polished but
@@ -1307,7 +1524,9 @@ agentcrm/
 │   │   │                    deals/ (kanban-board, kanban-column, deal-card, deal-form,
 │   │   │                      deal-priority-badge),
 │   │   │                    pipelines/ (pipeline-form),
-│   │   │                    ai/ (ai-summary-card.tsx — Sprint 7), ui/
+│   │   │                    ai/ (ai-summary-card.tsx — Sprint 7;
+│   │   │                      ai-assistant-card.tsx, recommendation-content.tsx,
+│   │   │                      email-draft-content.tsx — Sprint 8), ui/
 │   │   └── lib/            api-client.ts, auth-context.tsx, format.ts (relative-time/
 │   │                         date-grouping/currency-formatting helpers)
 │   └── api/             NestJS backend
@@ -1325,22 +1544,33 @@ agentcrm/
 │           ├── activities/            Activity CRUD, pin/unpin, TimelineController
 │           │                            (now serves Contact/Company/Deal timelines),
 │           │                            pagination/search/filter/sort
-│           ├── ai/                     AI Foundation (Sprint 6) + generation (Sprint 7).
-│           │                            config/ (AiConfigService), providers/ (OpenAI/
-│           │                            Claude/Gemini stubs; LocalModelProvider real —
-│           │                            talks to Ollama), model-router/, errors/
-│           │                            (AiProviderError), utils/ (parseAiSummaryContent),
-│           │                            prompts/ (registry + builder + 7 templates, 5
-│           │                            structured-JSON), tools/ (registry + 8
+│           ├── ai/                     AI Foundation (Sprint 6) + generation (Sprints
+│           │                            7-8). config/ (AiConfigService), providers/
+│           │                            (OpenAI/Claude/Gemini stubs; LocalModelProvider
+│           │                            real — talks to Ollama), model-router/, errors/
+│           │                            (AiProviderError), utils/ (text-clamp +
+│           │                            parseAiSummaryContent/parseAiRecommendationContent/
+│           │                            parseAiEmailContent), prompts/ (registry +
+│           │                            builder + 12 templates, 10 structured-JSON;
+│           │                            deal-context-template.ts — shared block reused
+│           │                            by 4 Sprint 8 templates), tools/ (registry + 8
 │           │                            declarative definitions, still unexecuted),
 │           │                            interfaces/, dto/, GET /ai/health,
-│           │                            AiService.generateSummary
+│           │                            AiService.generateSummary/generateRecommendation/
+│           │                            generateEmailDraft (share one private
+│           │                            generateStructured<T> helper)
 │           ├── ai-summary/              AI Summaries — Sprint 7. ContactSummaryService/
 │           │                            CompanySummaryService/DealSummaryService/
 │           │                            PipelineSummaryService/ActivitySummaryService
 │           │                            (context assembly only — no generation logic),
 │           │                            formatting/ (shared prompt-text helpers),
 │           │                            AiSummaryController (5 routes, rate-limited)
+│           ├── ai-sales/                AI Sales Assistant — Sprint 8. One
+│           │                            SalesAssistantService (5 methods — see README
+│           │                            §"Why one service, not five"), formatting/
+│           │                            (re-exports ai-summary's + 2 new deal-context
+│           │                            helpers), AiSalesController (5 routes, its own
+│           │                            rate limiter)
 │           ├── prisma/            PrismaService/PrismaModule
 │           ├── health/             GET /health (public)
 │           └── config/              Environment validation (incl. AI_*/OLLAMA_BASE_URL)
@@ -1348,8 +1578,9 @@ agentcrm/
 │   ├── config/          Shared ESLint preset for plain TS packages
 │   ├── types/            Shared TypeScript types (Contact, Company, Deal, Pipeline,
 │   │                       PipelineStage, Activity, OrganizationMember, AiHealthResponse
-│   │                       (Sprint 6), AiSummaryResponse (Sprint 7), pagination, etc.) —
-│   │                       has a real build step; see note below
+│   │                       (Sprint 6), AiSummaryResponse (Sprint 7),
+│   │                       AiRecommendationResponse/AiEmailDraftResponse (Sprint 8),
+│   │                       pagination, etc.) — has a real build step; see note below
 │   └── ui/                Placeholder for a shared component library
 ├── prisma/
 │   ├── schema.prisma       Organization, User, Membership, Role, Permission,
@@ -1401,7 +1632,7 @@ Run from the repo root:
   files before every commit ([`.husky/pre-commit`](.husky/pre-commit)).
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
   install → lint → typecheck on every push and pull request against `main`.
-- No automated tests yet (explicitly out of scope through Sprint 7) — the
+- No automated tests yet (explicitly out of scope through Sprint 8) — the
   layered architecture (Controller → Service → Repository, everything
   injected) is structured so unit tests can mock each layer's
   dependencies when they're added.

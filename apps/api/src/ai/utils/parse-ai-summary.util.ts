@@ -1,4 +1,5 @@
 import { AiProviderError } from '../errors/ai-provider.error';
+import { clamp, clampList } from './text-clamp.util';
 
 // "Limit summary length" (Sprint 7 brief) — enforced here, not trusted to
 // the model's own restraint, since a local 4B-parameter model is more
@@ -54,23 +55,8 @@ export function parseAiSummaryContent(raw: string): ParsedAiSummary {
 
   return {
     summary: clamp(obj.summary.trim(), MAX_SUMMARY_CHARS),
-    highlights: clampList(obj.highlights),
-    risks: clampList(obj.risks),
-    recommendations: clampList(obj.recommendations),
+    highlights: clampList(obj.highlights, MAX_ITEMS, MAX_ITEM_CHARS),
+    risks: clampList(obj.risks, MAX_ITEMS, MAX_ITEM_CHARS),
+    recommendations: clampList(obj.recommendations, MAX_ITEMS, MAX_ITEM_CHARS),
   };
-}
-
-function clamp(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-}
-
-function clampList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter(
-      (item): item is string =>
-        typeof item === 'string' && item.trim().length > 0,
-    )
-    .slice(0, MAX_ITEMS)
-    .map((item) => clamp(item.trim(), MAX_ITEM_CHARS));
 }

@@ -1,7 +1,9 @@
 import type {
   Activity,
   ActivitiesQueryParams,
+  AiEmailDraftResponse,
   AiHealthResponse,
+  AiRecommendationResponse,
   AiSummaryResponse,
   BoardQueryParams,
   Company,
@@ -625,4 +627,44 @@ export function getActivitySummary(
   id: string,
 ): Promise<AiSummaryResponse> {
   return apiFetch(`/ai/summaries/activity/${id}`, { accessToken });
+}
+
+// --- AI Sales Assistant (Sprint 8) --------------------------------------
+// Same contract shape as the summary functions above: every call
+// resolves 200 with `{status: 'ok' | 'unavailable'}`, never a thrown
+// ApiError for an AI-layer failure specifically.
+
+export function getDealNextAction(
+  accessToken: string,
+  dealId: string,
+): Promise<AiRecommendationResponse> {
+  return apiFetch(`/ai/sales/deals/${dealId}/next-action`, { accessToken });
+}
+
+export function getDealCoaching(
+  accessToken: string,
+  dealId: string,
+): Promise<AiRecommendationResponse> {
+  return apiFetch(`/ai/sales/deals/${dealId}/coaching`, { accessToken });
+}
+
+export function getDealFollowUp(
+  accessToken: string,
+  dealId: string,
+): Promise<AiRecommendationResponse> {
+  return apiFetch(`/ai/sales/deals/${dealId}/follow-up`, { accessToken });
+}
+
+export function getDealRiskAnalysis(
+  accessToken: string,
+  dealId: string,
+): Promise<AiRecommendationResponse> {
+  return apiFetch(`/ai/sales/deals/${dealId}/risk-analysis`, { accessToken });
+}
+
+export function getContactFollowUpEmail(
+  accessToken: string,
+  contactId: string,
+): Promise<AiEmailDraftResponse> {
+  return apiFetch(`/ai/sales/contacts/${contactId}/email`, { accessToken });
 }
