@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { Button } from '@/components/ui/button';
+import { NotificationBell } from '@/components/notifications/notification-bell';
 import { cn } from '@/lib/utils';
 
 const NAV_LINKS = [
@@ -71,6 +72,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </nav>
         </div>
         <div className="flex items-center gap-4 text-sm text-muted-foreground">
+          <NotificationBell accessToken={session.accessToken} />
           <span>
             {session.organization.name} &middot; {session.user.name}
           </span>

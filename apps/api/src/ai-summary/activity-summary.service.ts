@@ -1,8 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { Activity, AiSummaryResponse } from '@agentcrm/types';
 import { ActivitiesService } from '../activities/activities.service';
 import { AiService } from '../ai/ai.service';
 import { formatActivitiesForPrompt } from './formatting/format-activities.util';
+import { notifySummaryGenerated } from './notify-summary-generated.util';
 
 const SURROUNDING_TIMELINE_LIMIT = 8;
 
@@ -20,11 +22,13 @@ export class ActivitySummaryService {
   constructor(
     private readonly activitiesService: ActivitiesService,
     private readonly aiService: AiService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async summarize(
     activityId: string,
     organizationId: string,
+    userId: string,
   ): Promise<AiSummaryResponse> {
     const activity = await this.activitiesService.findOne(
       activityId,
@@ -41,7 +45,7 @@ export class ActivitySummaryService {
         ? activity.mentions.map((m) => m.name).join(', ')
         : 'none';
 
-    return this.aiService.generateSummary(
+    const result = await this.aiService.generateSummary(
       'activity-summary',
       {
         activityTitle: activity.title,
@@ -53,6 +57,18 @@ export class ActivitySummaryService {
       },
       { entityType: 'activity', entityId: activityId },
     );
+
+    await notifySummaryGenerated(
+      this.eventEmitter,
+      organizationId,
+      userId,
+      'activity',
+      activityId,
+      'Activity',
+      result,
+    );
+
+    return result;
   }
 
   private async loadSurroundingTimeline(

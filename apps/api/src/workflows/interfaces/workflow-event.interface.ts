@@ -19,6 +19,11 @@ import type { WorkflowEvent } from '@agentcrm/types';
 export interface WorkflowEventEntity {
   dealId?: string;
   dealName?: string;
+  /** Sprint 14: the Deal's owner — added purely so NotificationDeliveryService
+   * (an `@OnEvent` listener on these same DEAL_* events, alongside
+   * WorkflowsService) knows who to notify without EmailModule-style
+   * module coupling back into DealsModule. Unused by WorkflowActionExecutorService. */
+  ownerId?: string;
   pipelineId?: string;
   pipelineName?: string;
   stageId?: string;

@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { EmailAccount } from '@prisma/client';
 import type { SyncEmailAccountResult } from '@agentcrm/types';
 import { EmailAccountsRepository } from './repositories/email-accounts.repository';
@@ -43,6 +44,7 @@ export class EmailSyncService {
     private readonly cipher: EmailCredentialCipher,
     private readonly imapProvider: ImapProvider,
     private readonly linkingService: EmailLinkingService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async sync(account: EmailAccount): Promise<SyncEmailAccountResult> {
@@ -68,6 +70,13 @@ export class EmailSyncService {
         status: 'ERROR',
         lastError: reason,
       });
+      await this.notifySyncFailed(
+        account.organizationId,
+        account.userId,
+        account.id,
+        account.emailAddress,
+        reason,
+      );
       throw err;
     }
 
@@ -106,7 +115,7 @@ export class EmailSyncService {
         linked += 1;
       }
 
-      await this.messagesRepository.create({
+      const created = await this.messagesRepository.create({
         organizationId: account.organizationId,
         emailAccountId: account.id,
         contactId: links.contactId,
@@ -129,6 +138,14 @@ export class EmailSyncService {
         sentAt: email.sentAt,
         attachments: email.attachments,
       });
+
+      await this.notifyEmailReceived(
+        account.organizationId,
+        account.userId,
+        created.id,
+        email.from?.address ?? 'unknown sender',
+        email.subject,
+      );
     }
 
     await this.accountsRepository.update(account.id, {
@@ -154,5 +171,51 @@ export class EmailSyncService {
       inReplyTo,
     );
     return parent?.threadId ?? inReplyTo;
+  }
+
+  /** Sprint 14 — one notification per newly-synced inbound message. Never
+   * allowed to throw back into the caller — same "notification failures
+   * must never break a real feature" rule every other
+   * `emitWorkflowEvent`-shaped method in this codebase follows. */
+  private async notifyEmailReceived(
+    organizationId: string,
+    userId: string,
+    messageId: string,
+    fromAddress: string,
+    subject: string,
+  ): Promise<void> {
+    try {
+      await this.eventEmitter.emitAsync('EMAIL_RECEIVED', {
+        organizationId,
+        userId,
+        event: 'EMAIL_RECEIVED',
+        entityType: 'emailMessage',
+        entityId: messageId,
+        context: { fromAddress, subject },
+      });
+    } catch {
+      // Swallowed deliberately — see this method's doc comment.
+    }
+  }
+
+  private async notifySyncFailed(
+    organizationId: string,
+    userId: string,
+    accountId: string,
+    emailAddress: string,
+    reason: string,
+  ): Promise<void> {
+    try {
+      await this.eventEmitter.emitAsync('EMAIL_SYNC_FAILED', {
+        organizationId,
+        userId,
+        event: 'EMAIL_SYNC_FAILED',
+        entityType: 'emailAccount',
+        entityId: accountId,
+        context: { emailAddress, reason },
+      });
+    } catch {
+      // Swallowed deliberately — see notifyEmailReceived's doc comment.
+    }
   }
 }

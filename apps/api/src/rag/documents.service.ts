@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { extname } from 'path';
 import { DocumentIngestionService } from './document-ingestion.service';
 import {
@@ -51,6 +52,7 @@ export class DocumentsService {
     private readonly documentsRepository: DocumentsRepository,
     private readonly documentChunksRepository: DocumentChunksRepository,
     private readonly documentIngestionService: DocumentIngestionService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async upload(
@@ -81,9 +83,39 @@ export class DocumentsService {
       content,
     });
 
+    await this.notifyDocumentUploaded(
+      organizationId,
+      uploadedById,
+      created.id,
+      created.fileName,
+    );
+
     return DocumentResponseDto.fromEntity(
       await this.mustFind(created.id, organizationId),
     );
+  }
+
+  /** Sprint 14 — never allowed to throw back into the caller, same
+   * "notification failures must never break a real feature" rule every
+   * other `emitWorkflowEvent`-shaped method in this codebase follows. */
+  private async notifyDocumentUploaded(
+    organizationId: string,
+    userId: string,
+    documentId: string,
+    fileName: string,
+  ): Promise<void> {
+    try {
+      await this.eventEmitter.emitAsync('RAG_DOCUMENT_UPLOADED', {
+        organizationId,
+        userId,
+        event: 'RAG_DOCUMENT_UPLOADED',
+        entityType: 'document',
+        entityId: documentId,
+        context: { fileName },
+      });
+    } catch {
+      // Swallowed deliberately — see this method's doc comment.
+    }
   }
 
   async findAll(

@@ -47,7 +47,11 @@ export class AiSummaryController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<AiSummaryResponse> {
-    return this.contactSummaryService.summarize(id, user.organizationId);
+    return this.contactSummaryService.summarize(
+      id,
+      user.organizationId,
+      user.userId,
+    );
   }
 
   @Get('company/:id')
@@ -55,7 +59,11 @@ export class AiSummaryController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<AiSummaryResponse> {
-    return this.companySummaryService.summarize(id, user.organizationId);
+    return this.companySummaryService.summarize(
+      id,
+      user.organizationId,
+      user.userId,
+    );
   }
 
   @Get('deal/:id')
@@ -63,7 +71,11 @@ export class AiSummaryController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<AiSummaryResponse> {
-    return this.dealSummaryService.summarize(id, user.organizationId);
+    return this.dealSummaryService.summarize(
+      id,
+      user.organizationId,
+      user.userId,
+    );
   }
 
   @Get('pipeline/:id')
@@ -71,7 +83,11 @@ export class AiSummaryController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<AiSummaryResponse> {
-    return this.pipelineSummaryService.summarize(id, user.organizationId);
+    return this.pipelineSummaryService.summarize(
+      id,
+      user.organizationId,
+      user.userId,
+    );
   }
 
   @Get('activity/:id')
@@ -79,6 +95,10 @@ export class AiSummaryController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<AiSummaryResponse> {
-    return this.activitySummaryService.summarize(id, user.organizationId);
+    return this.activitySummaryService.summarize(
+      id,
+      user.organizationId,
+      user.userId,
+    );
   }
 }

@@ -4,6 +4,7 @@ import {
   Logger,
   NotImplementedException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { ConversationMessage, Prisma } from '@prisma/client';
 import type {
   ChatAnswerResponse,
@@ -59,6 +60,7 @@ export class ChatService {
     private readonly retrievalService: RetrievalService,
     private readonly documentsRepository: DocumentsRepository,
     private readonly aiService: AiService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   /**
@@ -77,6 +79,7 @@ export class ChatService {
     userId: string,
     dto: SendMessageDto,
   ): Promise<ChatAnswerResponse> {
+    const isNewConversation = !dto.conversationId;
     const conversation = dto.conversationId
       ? await this.conversationsService.assertOwned(
           dto.conversationId,
@@ -88,6 +91,15 @@ export class ChatService {
           userId,
           title: generateConversationTitle(dto.message),
         });
+
+    if (isNewConversation) {
+      await this.notifyConversationStarted(
+        organizationId,
+        userId,
+        conversation.id,
+        conversation.title,
+      );
+    }
 
     await this.messagesRepository.create({
       conversationId: conversation.id,
@@ -111,6 +123,31 @@ export class ChatService {
       dto.message,
       historyForPrompt,
     );
+  }
+
+  /** Sprint 14 — fired once, right when a Conversation is created (never
+   * on a reply within an existing one). Never allowed to throw back into
+   * the caller — same "notification failures must never break a real
+   * feature" rule every other `emitWorkflowEvent`-shaped method in this
+   * codebase follows. */
+  private async notifyConversationStarted(
+    organizationId: string,
+    userId: string,
+    conversationId: string,
+    title: string,
+  ): Promise<void> {
+    try {
+      await this.eventEmitter.emitAsync('CHAT_CONVERSATION_STARTED', {
+        organizationId,
+        userId,
+        event: 'CHAT_CONVERSATION_STARTED',
+        entityType: 'conversation',
+        entityId: conversationId,
+        context: { title },
+      });
+    } catch {
+      // Swallowed deliberately — see this method's doc comment.
+    }
   }
 
   /**

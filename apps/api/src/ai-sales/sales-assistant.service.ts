@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import type {
   AiEmailDraftResponse,
   AiRecommendationResponse,
@@ -14,6 +15,7 @@ import {
   formatDealValue,
   formatExpectedCloseDate,
 } from './formatting';
+import { notifySalesInsightGenerated } from './notify-sales-generated.util';
 
 // "Limit context. Maximum: 5 activities, 5 deals" — Sprint 8 brief.
 const RECENT_ACTIVITY_LIMIT = 5;
@@ -43,14 +45,16 @@ export class SalesAssistantService {
     private readonly contactsService: ContactsService,
     private readonly activitiesService: ActivitiesService,
     private readonly aiService: AiService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async getNextAction(
     dealId: string,
     organizationId: string,
+    userId: string,
   ): Promise<AiRecommendationResponse> {
     const variables = await this.buildDealContext(dealId, organizationId);
-    return this.aiService.generateRecommendation(
+    const result = await this.aiService.generateRecommendation(
       'deal-next-action',
       variables,
       {
@@ -58,36 +62,77 @@ export class SalesAssistantService {
         entityId: dealId,
       },
     );
+    await notifySalesInsightGenerated(
+      this.eventEmitter,
+      organizationId,
+      userId,
+      'deal',
+      dealId,
+      'Next Best Action',
+      result,
+    );
+    return result;
   }
 
   async getCoaching(
     dealId: string,
     organizationId: string,
+    userId: string,
   ): Promise<AiRecommendationResponse> {
     const variables = await this.buildDealContext(dealId, organizationId);
-    return this.aiService.generateRecommendation('deal-coaching', variables, {
-      entityType: 'deal',
-      entityId: dealId,
-    });
+    const result = await this.aiService.generateRecommendation(
+      'deal-coaching',
+      variables,
+      {
+        entityType: 'deal',
+        entityId: dealId,
+      },
+    );
+    await notifySalesInsightGenerated(
+      this.eventEmitter,
+      organizationId,
+      userId,
+      'deal',
+      dealId,
+      'Sales Coaching',
+      result,
+    );
+    return result;
   }
 
   async getFollowUpSuggestion(
     dealId: string,
     organizationId: string,
+    userId: string,
   ): Promise<AiRecommendationResponse> {
     const variables = await this.buildDealContext(dealId, organizationId);
-    return this.aiService.generateRecommendation('deal-followup', variables, {
-      entityType: 'deal',
-      entityId: dealId,
-    });
+    const result = await this.aiService.generateRecommendation(
+      'deal-followup',
+      variables,
+      {
+        entityType: 'deal',
+        entityId: dealId,
+      },
+    );
+    await notifySalesInsightGenerated(
+      this.eventEmitter,
+      organizationId,
+      userId,
+      'deal',
+      dealId,
+      'Follow-up Suggestion',
+      result,
+    );
+    return result;
   }
 
   async getRiskAnalysis(
     dealId: string,
     organizationId: string,
+    userId: string,
   ): Promise<AiRecommendationResponse> {
     const variables = await this.buildDealContext(dealId, organizationId);
-    return this.aiService.generateRecommendation(
+    const result = await this.aiService.generateRecommendation(
       'deal-risk-analysis',
       variables,
       {
@@ -95,17 +140,28 @@ export class SalesAssistantService {
         entityId: dealId,
       },
     );
+    await notifySalesInsightGenerated(
+      this.eventEmitter,
+      organizationId,
+      userId,
+      'deal',
+      dealId,
+      'Risk Analysis',
+      result,
+    );
+    return result;
   }
 
   async getFollowUpEmail(
     contactId: string,
     organizationId: string,
+    userId: string,
   ): Promise<AiEmailDraftResponse> {
     const variables = await this.buildContactEmailContext(
       contactId,
       organizationId,
     );
-    return this.aiService.generateEmailDraft(
+    const result = await this.aiService.generateEmailDraft(
       'contact-followup-email',
       variables,
       {
@@ -113,6 +169,16 @@ export class SalesAssistantService {
         entityId: contactId,
       },
     );
+    await notifySalesInsightGenerated(
+      this.eventEmitter,
+      organizationId,
+      userId,
+      'contact',
+      contactId,
+      'Follow-up Email Draft',
+      result,
+    );
+    return result;
   }
 
   /**

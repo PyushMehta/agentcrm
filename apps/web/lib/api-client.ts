@@ -37,7 +37,10 @@ import type {
   EmailAccount,
   EmailMessage,
   EmailMessagesQueryParams,
+  MarkAllReadResult,
   MoveDealInput,
+  Notification,
+  NotificationsQueryParams,
   OrganizationMember,
   PaginatedResult,
   Pipeline,
@@ -1100,4 +1103,65 @@ export function getCompanyEmailHistory(
   return apiFetch(`/email/companies/${companyId}/history?limit=${limit}`, {
     accessToken,
   });
+}
+
+// --- Notifications (Sprint 14) ----------------------------------------------
+
+function buildNotificationsQueryString(
+  params: NotificationsQueryParams,
+): string {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.limit) search.set('limit', String(params.limit));
+  if (params.search) search.set('search', params.search);
+  if (params.type) search.set('type', params.type);
+  if (params.priority) search.set('priority', params.priority);
+  if (params.isRead !== undefined) search.set('isRead', String(params.isRead));
+  const qs = search.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function listNotifications(
+  accessToken: string,
+  params: NotificationsQueryParams,
+): Promise<PaginatedResult<Notification>> {
+  return apiFetch(`/notifications${buildNotificationsQueryString(params)}`, {
+    accessToken,
+  });
+}
+
+export function listUnreadNotifications(
+  accessToken: string,
+  params: NotificationsQueryParams = {},
+): Promise<PaginatedResult<Notification>> {
+  return apiFetch(
+    `/notifications/unread${buildNotificationsQueryString(params)}`,
+    { accessToken },
+  );
+}
+
+export function markNotificationRead(
+  accessToken: string,
+  id: string,
+): Promise<Notification> {
+  return apiFetch(`/notifications/${id}/read`, {
+    method: 'PATCH',
+    accessToken,
+  });
+}
+
+export function markAllNotificationsRead(
+  accessToken: string,
+): Promise<MarkAllReadResult> {
+  return apiFetch('/notifications/read-all', {
+    method: 'PATCH',
+    accessToken,
+  });
+}
+
+export function deleteNotification(
+  accessToken: string,
+  id: string,
+): Promise<void> {
+  return apiFetch(`/notifications/${id}`, { method: 'DELETE', accessToken });
 }

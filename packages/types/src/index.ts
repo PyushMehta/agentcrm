@@ -19,3 +19,4 @@ export * from './workflows';
 export * from './chat';
 export * from './agent';
 export * from './email';
+export * from './notifications';

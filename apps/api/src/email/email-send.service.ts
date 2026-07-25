@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { EmailAccount } from '@prisma/client';
 import {
   EmailMessagesRepository,
@@ -27,6 +28,7 @@ export class EmailSendService {
     private readonly cipher: EmailCredentialCipher,
     private readonly smtpProvider: SmtpProvider,
     private readonly linkingService: EmailLinkingService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async send(
@@ -64,7 +66,7 @@ export class EmailSendService {
         inReplyTo: dto.inReplyToMessageId,
       });
 
-      return this.messagesRepository.create({
+      const created = await this.messagesRepository.create({
         organizationId: account.organizationId,
         emailAccountId: account.id,
         contactId: links.contactId,
@@ -91,6 +93,16 @@ export class EmailSendService {
         sentAt: result.sentAt,
         attachments: [],
       });
+
+      await this.notifyEmailSent(
+        account.organizationId,
+        account.userId,
+        created.id,
+        dto.to[0] ?? 'unknown recipient',
+        dto.subject,
+      );
+
+      return created;
     } catch (err) {
       await this.messagesRepository.create({
         organizationId: account.organizationId,
@@ -133,5 +145,33 @@ export class EmailSendService {
       inReplyToMessageId,
     );
     return parent?.threadId ?? inReplyToMessageId;
+  }
+
+  /** Sprint 14 — fired only on a real successful send (never for the
+   * `FAILED` branch above — the brief names "Email sync failed" as a
+   * notification source, not "Email send failed," and the failed
+   * message is already visible in the Inbox itself). Never allowed to
+   * throw back into the caller — same "notification failures must never
+   * break a real feature" rule every other `emitWorkflowEvent`-shaped
+   * method in this codebase follows. */
+  private async notifyEmailSent(
+    organizationId: string,
+    userId: string,
+    messageId: string,
+    toAddress: string,
+    subject: string,
+  ): Promise<void> {
+    try {
+      await this.eventEmitter.emitAsync('EMAIL_SENT', {
+        organizationId,
+        userId,
+        event: 'EMAIL_SENT',
+        entityType: 'emailMessage',
+        entityId: messageId,
+        context: { toAddress, subject },
+      });
+    } catch {
+      // Swallowed deliberately — see this method's doc comment.
+    }
   }
 }

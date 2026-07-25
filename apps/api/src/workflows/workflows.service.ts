@@ -1,5 +1,5 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { OnEvent } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import type { WorkflowExecutionResult } from '@agentcrm/types';
 import {
@@ -38,6 +38,7 @@ export class WorkflowsService {
   constructor(
     private readonly workflowsRepository: WorkflowsRepository,
     private readonly actionExecutor: WorkflowActionExecutorService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async create(
@@ -237,8 +238,16 @@ export class WorkflowsService {
           workflow.actions,
           payload,
         );
+        const succeeded = results.filter((r) => r.status === 'success').length;
         this.logger.log(
-          `workflow executed id=${workflow.id} event=${payload.event} org=${payload.organizationId} actions=${results.length} succeeded=${results.filter((r) => r.status === 'success').length}`,
+          `workflow executed id=${workflow.id} event=${payload.event} org=${payload.organizationId} actions=${results.length} succeeded=${succeeded}`,
+        );
+        await this.notifyWorkflowRun(
+          payload.organizationId,
+          workflow.createdById,
+          workflow.name,
+          results.length,
+          succeeded,
         );
       }
     } catch (err) {
@@ -246,6 +255,34 @@ export class WorkflowsService {
       this.logger.error(
         `handleEvent failed unexpectedly event=${payload.event} org=${payload.organizationId} error=${message}`,
       );
+    }
+  }
+
+  /** Sprint 14 — one notification per Workflow run (not per Action), to
+   * the Workflow's author. `WORKFLOW_FAILED` when at least one action
+   * didn't succeed, `WORKFLOW_EXECUTED` when every action did — matching
+   * the brief's two distinct notification sources. Never allowed to
+   * throw back into the caller — same "notification failures must never
+   * break a real feature" rule every other `emitWorkflowEvent`-shaped
+   * method in this codebase follows. */
+  private async notifyWorkflowRun(
+    organizationId: string,
+    createdById: string,
+    workflowName: string,
+    actionCount: number,
+    succeededCount: number,
+  ): Promise<void> {
+    const event =
+      succeededCount === actionCount ? 'WORKFLOW_EXECUTED' : 'WORKFLOW_FAILED';
+    try {
+      await this.eventEmitter.emitAsync(event, {
+        organizationId,
+        userId: createdById,
+        event,
+        context: { workflowName, actionCount },
+      });
+    } catch {
+      // Swallowed deliberately — see this method's doc comment.
     }
   }
 

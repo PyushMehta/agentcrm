@@ -2,7 +2,7 @@
 
 An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 
-> **Status:** Sprint 13 — Email Integration (SMTP + IMAP). Multi-tenant
+> **Status:** Sprint 14 — Notifications & Activity Feed. Multi-tenant
 > auth (Sprint 1), Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3),
 > Activities & Timeline (Sprint 4), a full sales pipeline with Kanban
 > board (Sprint 5), the AI provider/prompt/tool architecture (Sprint 6),
@@ -10,20 +10,21 @@ An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 > (Sprint 8), a real, persistent RAG knowledge base (Sprint 9),
 > automation Workflows (Sprint 10), a multi-turn AI Chat Assistant
 > (Sprint 11), an AI Agent that can call **one** registered CRM tool per
-> message (Sprint 12), and now the first non-AI integration: a real
-> mailbox connected over **SMTP (send) and IMAP (fetch)** — no Gmail
-> OAuth, no Microsoft Graph, no calendar. A connected account's inbox is
-> synced incrementally by IMAP UID cursor, every message is auto-linked
-> to an existing Contact/Company by email address (never creating a
-> duplicate), replies thread together transitively by `In-Reply-To`, and
-> everything — connect, sync, send — runs synchronously inside one
-> request; there are no background workers anywhere in this feature.
-> Credentials are AES-256-GCM-encrypted at rest and never once appear in
-> a response body. **Still no agent memory, multi-tool planning,
-> background jobs, WebSockets, real streaming, or AI-generated email
-> replies** — see [Email Integration](#email-integration) below and
-> [`docs/`](docs/) for product and architecture documentation, starting
-> with [`docs/01_PRD.md`](docs/01_PRD.md).
+> message (Sprint 12), a real SMTP+IMAP mailbox integration (Sprint 13),
+> and now an in-app notification system that reacts to 16 distinct
+> events across **every** module in this codebase — Deal/Company/Contact
+> lifecycle, Workflow runs, AI Summaries/Sales insights, RAG uploads,
+> Chat conversations, Agent tool calls, and Email send/receive/sync —
+> built entirely on the same `EventEmitter2` bus Sprint 10's Workflows
+> already established, so 6 of the 16 sources needed **zero** changes to
+> the Services that trigger them. In-app only: no email/push/SMS, no
+> WebSocket, no polling background worker — a Notification is created
+> synchronously, inside the same request that produced the event it
+> describes. **Still no agent memory, multi-tool planning, background
+> jobs, WebSockets, real streaming, or AI-generated email replies** —
+> see [Notifications](#notifications) below and [`docs/`](docs/) for
+> product and architecture documentation, starting with
+> [`docs/01_PRD.md`](docs/01_PRD.md).
 
 ## Stack
 
@@ -2908,6 +2909,329 @@ this session has followed:
 - `pnpm build` / `pnpm lint` / `pnpm exec tsc --noEmit` all pass clean
   for both `apps/api` and `apps/web`.
 
+## Notifications
+
+Sprint 14. The first feature whose entire job is to sit _across_ every
+other module rather than own one — see `docs/04_ARCHITECTURE.md`'s
+Services row ("moving a deal to Closed Won also creates an Activity and
+**may trigger a Notification**") and its "Event-driven architecture
+(internal)" note, which names "sending a Notification" as its own
+worked example of a side effect that belongs on a domain-event bus, not
+hard-coded into the Service that made the change. This sprint is that
+example, built for real.
+
+### Scope boundary
+
+**In-app only** — no email, push, or SMS delivery, no digesting, no
+batching. **No WebSocket, no Server-Sent Events, no polling background
+worker** — a Notification row is written synchronously, inside the same
+HTTP request that produced the event it describes, and the frontend
+only ever learns about it on its next real fetch (page load, opening
+the bell, or after taking an action). **No notification history
+table** — a `Notification` is either unread, read (`readAt` set), or
+deleted; there is no separate audit trail of past notification states.
+
+### Architecture
+
+```
+Deal/Contact/Company Services ─┐
+Workflows / AI Summary / AI    │   eventEmitter.emitAsync(eventName, payload)
+Sales / RAG / Chat / Agent /   ├──────────────────────────────────┐
+Email Services                 │                                  ▼
+                                │                    NotificationDeliveryService
+                                │                    (@OnEvent listeners)
+                                │                                  │
+                                │                    formatWorkflowTriggeredNotification()
+                                │                    formatNotificationEvent()
+                                │                                  │
+                                │                                  ▼
+                                │                    NotificationsRepository.create()
+                                │
+                                └─ (unchanged — these Services never import
+                                   NotificationsModule; see below)
+
+Browser ──GET /notifications────────► NotificationsController ──► NotificationsService
+       ──GET /notifications/unread──►                                    │
+       ──PATCH .../read─────────────►                                    ▼
+       ──PATCH .../read-all─────────►                          NotificationsRepository
+       ──DELETE /notifications/:id──►
+```
+
+### Notification flow (delivery)
+
+Every notification-producing Service already does its real work first
+— create the Deal, run the Workflow's actions, generate the AI summary,
+sync the mailbox — and only afterward calls
+`eventEmitter.emitAsync(eventName, payload)`, wrapped in a try/catch
+that swallows any failure (same "automation/notification failures must
+never break a real feature" rule `ContactsService.emitWorkflowEvent`
+established in Sprint 10). `NotificationDeliveryService` is the only
+class in this module that ever writes a `Notification` row — it listens
+via `@OnEvent`, formats the row (title/body/priority/entityType/
+entityId) through one of two pure formatter functions, and persists it.
+A bug in formatting can never turn a successful Deal/Email/Chat action
+into a failed HTTP request, because the emitting Service has already
+returned its real response by the time any of this runs.
+
+### Event integration — 16 sources, 2 event families
+
+**Family 1 — reused, zero source changes (4 event names, 6 notification
+types).** `ContactsService`/`CompaniesService`/`DealsService` already
+emit `CONTACT_CREATED`/`COMPANY_CREATED`/`DEAL_CREATED`/
+`DEAL_STAGE_CHANGED` over `EventEmitter2` for Sprint 10's Workflows.
+`NotificationDeliveryService` simply adds its own `@OnEvent` listeners
+for those exact same event names — `WorkflowsService.handleEvent` and
+`NotificationDeliveryService.handleWorkflowTriggeredEvent` are two
+independent listeners on the same emitted event, which `EventEmitter2`
+supports natively. A `DEAL_STAGE_CHANGED` event becomes exactly one of
+`DEAL_MOVED`/`DEAL_WON`/`DEAL_LOST` (the most specific label wins — a
+deal moving into a Won stage produces "Deal won," never a redundant
+"Deal moved" alongside it). The one schema change this family needed:
+`WorkflowEventEntity` gained an optional `ownerId` field (populated by
+`DealsService.buildDealEventEntity`, which already has the Deal's owner
+in hand) so Deal notifications route to the Deal's **owner**, not
+whoever happened to trigger the event.
+
+**Family 2 — 10 new event names, 1 new emission call each.** Everything
+Sprint 10 never needed to know about:
+
+| Source                     | Emitting file                                                                                        | Fires                                                                                                                          |
+| -------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Workflow executed / failed | `workflows/workflows.service.ts` (`handleEvent`)                                                     | Once per Workflow run — `WORKFLOW_FAILED` if any action didn't succeed, `WORKFLOW_EXECUTED` if all did                         |
+| AI Summary generated       | `ai-summary/notify-summary-generated.util.ts`, called from all 5 `*SummaryService.summarize` methods | Only on `status: 'ok'` — never on `'unavailable'`                                                                              |
+| AI Sales insight generated | `ai-sales/notify-sales-generated.util.ts`, called from all 5 `SalesAssistantService` methods         | Same "only on real success" rule                                                                                               |
+| RAG document uploaded      | `rag/documents.service.ts` (`upload`)                                                                | After ingestion completes                                                                                                      |
+| Chat conversation started  | `chat/chat.service.ts` (`sendMessage`)                                                               | Only when a NEW Conversation is created, never on a reply within an existing one                                               |
+| Agent tool executed        | `agent/agent.service.ts` (`runToolAndRespond`)                                                       | Right after the tool call itself finishes — success or failure both count as "the agent executed a tool"                       |
+| Email received             | `email/email-sync.service.ts` (`sync`)                                                               | Once per newly-synced INBOUND message                                                                                          |
+| Email sent                 | `email/email-send.service.ts` (`send`)                                                               | Only on a real successful SMTP send (not for the `FAILED`-status branch — that failure is already visible in the Inbox itself) |
+| Email sync failed          | `email/email-sync.service.ts` (`sync`, catch block)                                                  | On any IMAP fetch failure                                                                                                      |
+
+The two "generated" sources needed one small, mechanical, additive
+change: `AiSummaryController`/`AiSalesController` now pass
+`user.userId` through to their Services (previously only
+`organizationId` was threaded through — there was no notification
+recipient concept before this sprint). This never touches `AiService`,
+`ModelRouterService`, any `AIProvider`, or the prompt/generation
+pipeline itself — see [AI architecture unchanged](#ai-architecture)
+below.
+
+### Recipient resolution
+
+Every `Notification` targets exactly one `userId`. Since this schema
+has no "assigned to" / team-routing concept yet, each source resolves a
+recipient from data it already has in hand:
+
+| Source                                         | Recipient                                                                                                |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Deal created / moved / won / lost              | The Deal's **owner** (`ownerId`), falling back to whoever triggered the event if somehow absent          |
+| Company created, Contact created               | Whoever created the record                                                                               |
+| Workflow executed / failed                     | The Workflow's author (`createdById`)                                                                    |
+| AI Summary / AI Sales generated                | Whoever requested the generation                                                                         |
+| RAG document uploaded                          | Whoever uploaded it                                                                                      |
+| Chat conversation started, Agent tool executed | The Conversation's owner (same user, by construction — a Conversation is already private, see Sprint 11) |
+| Email received / sent / sync failed            | The connected `EmailAccount`'s owner                                                                     |
+
+### Database
+
+One new table, `prisma/schema.prisma`:
+
+- **`Notification`** — `organizationId`, `userId`, `title`, `body`,
+  `type` (16-value enum), `priority` (`LOW`/`MEDIUM`/`HIGH`/`URGENT` —
+  reuses `DealPriority`'s exact vocabulary), `entityType`/`entityId`
+  (untyped polymorphic reference — same pattern `docs/02_DATABASE.md`
+  describes for Audit Logs, and the one `AiService.generateSummary`
+  already uses for its own `entityType` parameter — no FK, since a
+  Notification can point at a Deal, a Document, or an EmailMessage, and
+  one FK column per possible target would mean a new migration for
+  every future source), `readAt` (nullable — `null` = unread), `metadata`
+  (`Json?`, currently unused by any formatter but reserved), `createdAt`.
+  Deliberately **no `updatedAt`** — `readAt` already captures the one
+  mutation a Notification ever undergoes, same "exact field list the
+  brief specifies, no more" discipline as Sprint 11's
+  `ConversationMessage`. **No soft delete** — `DELETE /notifications/:id`
+  is a real removal, per the brief's "No notification history table."
+  Four composite indexes, all `(organizationId, userId, …)`-first
+  (`readAt, createdAt` / `createdAt` / `type` / `priority`) match this
+  sprint's actual query shapes — the unread badge, the general feed, and
+  the two filters.
+
+### API
+
+| Method | Route                     | Purpose                                                                                                                            |
+| ------ | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/notifications`          | Search/filter (`search`, `type`, `priority`, `isRead`) + paginate every notification.                                              |
+| GET    | `/notifications/unread`   | Identical shape, `isRead` forced to `false` server-side — backs the bell.                                                          |
+| PATCH  | `/notifications/:id/read` | Mark one read.                                                                                                                     |
+| PATCH  | `/notifications/read-all` | Mark every currently-unread notification read; returns `{ markedCount }`. Never re-stamps an already-read notification's `readAt`. |
+| DELETE | `/notifications/:id`      | Real delete.                                                                                                                       |
+
+No route accepts `organizationId`/`userId` from the client — every
+method takes both from `@CurrentUser()`. No fine-grained `Notification`
+permission: a Notification is exactly as user-private as an
+`EmailAccount`/`Conversation` (Sprints 11/13), so any authenticated
+member manages only their own — there is no "notifications belonging to
+someone else" surface to permission-gate in the first place.
+
+### Frontend
+
+- **`NotificationBell`** (`components/notifications/notification-bell.tsx`)
+  — lives in `AppShell`'s header, visible on every authenticated page
+  (the brief's "appear globally" requirement). Fetches
+  `GET /notifications/unread` on mount, on opening the dropdown, and
+  after any mark-read/mark-all-read action — never on an interval. The
+  unread-count badge is a plain rendering of the last fetch's
+  `meta.total`, capped at "9+".
+- **`/notifications`** (`app/notifications/page.tsx`) — the real
+  search/filter/manage surface: search box, type filter, priority
+  filter, read/unread filter, the same `DataTable` + `PaginationControls`
+  pattern as every other list page in this codebase, Mark read/Delete
+  per row, Mark all read.
+- **`lib/notification-link.ts`** — maps a Notification's
+  `entityType`/`entityId` to a frontend route where one exists
+  (`contact`/`company`/`deal`/`pipeline`/`activity`/`document`/
+  `emailMessage`); returns `null` for entity types with no per-record
+  page (`workflow`, `emailAccount`, `conversation`), which both the bell
+  and the list page render as a non-clickable row rather than a dead link.
+
+### Architectural decisions
+
+- **Built on the existing `EventEmitter2` bus, not a new mechanism** —
+  the single biggest reason 6 of 16 sources needed zero changes to their
+  Services. See Event integration above.
+- **Two event families, not one force-fit vocabulary** — reusing
+  `WorkflowEventPayload`/`WorkflowEventEntity` for the 4 CRM-entity
+  events (they already fit); a new, minimal `NotificationEventPayload`
+  for the 10 sources that don't share that CRM-shaped context (a Chat
+  or RAG event has nothing resembling a `dealId`/`stageName`). Same
+  "don't force an ill-fitting shared shape" judgment call as Sprint
+  13's `EmailSendProvider`/`EmailFetchProvider` split.
+- **Formatting lives in `NotificationDeliveryService`, not in the
+  emitting Services** — every emitting Service sends the minimum raw
+  data (an id, a name, a count); exactly one place (`notification-
+formatter.util.ts`) knows what English sentence corresponds to each
+  `NotificationType`. Changing notification copy never means touching
+  nine different modules.
+- **Recipient is resolved by the emitting Service, never re-derived by
+  the listener** — `NotificationDeliveryService` trusts the `userId` on
+  the payload; it never re-fetches a Deal to find its owner. This is
+  what keeps `NotificationsModule` free of any dependency on
+  `DealsModule`/`ChatModule`/`EmailModule`/etc. (see Database and API
+  above — the module's `providers` list has no other feature module in
+  it at all).
+- **A failed Workflow action still produces a notification** —
+  `WORKFLOW_FAILED`, not silence — matching the same "a failure is
+  still worth surfacing" posture Sprint 13 applied to a failed email
+  send (`EmailMessageStatus.FAILED`).
+
+### Performance considerations
+
+- **Indexed unread queries** — `(organizationId, userId, readAt,
+createdAt)` lets both the bell's unread fetch and the list page's
+  unread filter hit one composite index, never a full table scan.
+- **No unnecessary joins** — `Notification` carries no relation the API
+  ever needs to `include`; every response is a flat row shaped directly
+  by `NotificationResponseDto`.
+- **`markAllRead` is one `updateMany`**, not N individual `UPDATE`
+  statements — and its `WHERE readAt IS NULL` clause means it only ever
+  touches rows that actually need touching.
+- **No background workers, no polling** — see Scope boundary. The
+  bell's badge count is exactly as fresh as its last real fetch, by
+  design, not by omission.
+
+### Security considerations
+
+- **Organization AND user isolation** — every repository method
+  requires both `organizationId` and `userId`, applied in the query
+  itself (verified live — see Verification report).
+- **Metadata never leaks tenant information** — `metadata` is populated
+  exclusively by `notification-formatter.util.ts`, which only ever
+  receives the minimal `context` object the emitting Service
+  constructed (a name, a count, an address) — never a raw Prisma entity,
+  never another Organization's data, by construction, not by convention.
+- **No fine-grained permission needed** — see API above; ownership
+  scoping (`organizationId` + `userId` together) is the actual
+  enforcement boundary, identical to `EmailAccount`/`Conversation`.
+
+### Interview questions
+
+- **"Why didn't adding Notifications require touching
+  `ContactsService`/`CompaniesService`/`DealsService`?"** — Because they
+  already emit `CONTACT_CREATED`/`COMPANY_CREATED`/`DEAL_CREATED`/
+  `DEAL_STAGE_CHANGED` over `EventEmitter2` for Sprint 10's Workflows.
+  `NotificationDeliveryService` just adds a second listener on the same
+  events — `EventEmitter2` supports multiple independent listeners per
+  event name natively. See Event integration.
+- **"Why is there no single unified event shape for all 16 sources?"**
+  — Because a Chat-started event and a Deal-created event don't share
+  meaningful structure; forcing both into one interface would mean most
+  fields are `undefined` for any given event. See Architectural
+  decisions.
+- **"How does a Deal notification reach the Deal's owner instead of
+  whoever moved it?"** — `WorkflowEventEntity` gained an optional
+  `ownerId` field, populated by `DealsService.buildDealEventEntity`
+  (which already has the full Deal, owner included, in scope). See
+  Event integration.
+- **"Why does `AI_SALES_GENERATED` fire for `getFollowUpEmail` too, not
+  just the four deal-scoped methods?"** — All five `SalesAssistantService`
+  methods share the same `notifySalesInsightGenerated` helper; the
+  brief names "AI Sales Assistant generated" as one source, not five.
+- **"What happens if `NotificationDeliveryService` throws while
+  formatting?"** — Nothing visible to the user — every listener method
+  wraps its body in try/catch and only logs, mirroring
+  `WorkflowsService.handleEvent`'s exact posture from Sprint 10. The
+  Deal/Email/Chat action that triggered the event has already succeeded
+  and already returned its own response by the time this runs.
+
+### Verification report
+
+Every one of the 16 notification sources was triggered for **real**,
+not mocked, and confirmed to produce the correct `Notification` row:
+
+- Created a real Contact and Company → `CONTACT_CREATED`/`COMPANY_CREATED`.
+- Created a real Deal, then moved it into a `isWon` stage → `DEAL_CREATED`
+  then `DEAL_WON` (never a redundant `DEAL_MOVED` alongside it).
+- Generated a real Ollama-backed AI Contact Summary (`status: 'ok'`) →
+  `AI_SUMMARY_GENERATED`; generated a real AI Sales "Next Best Action" →
+  `AI_SALES_GENERATED`. (Along the way, hit a genuine local-Ollama
+  memory-allocation failure mid-session — confirmed the notification
+  correctly did NOT fire on `status: 'unavailable'`, then freed memory,
+  retried for real, and confirmed it firing on the actual success.)
+- Uploaded a real `.txt` document to the knowledge base →
+  `RAG_DOCUMENT_UPLOADED`.
+- Sent a real chat message with no `conversationId` →
+  `CHAT_CONVERSATION_STARTED`; confirmed a reply in the same conversation
+  does NOT fire it again.
+- Sent a message that triggered the `find_contact` tool via
+  `POST /agent/decide` → `AGENT_TOOL_EXECUTED`.
+- Created a real Workflow with a `CREATE_ACTIVITY` action and triggered
+  it via a real Contact creation → `WORKFLOW_EXECUTED`; separately
+  observed a pre-existing `GENERATE_AI_NEXT_ACTION` workflow genuinely
+  fail (during the same Ollama memory pressure above) →
+  `WORKFLOW_FAILED` — an organic, unplanned confirmation of the failure
+  path.
+- Connected a real Ethereal Email test account, sent a real message
+  (`EMAIL_SENT`), sent a second message directly via `nodemailer`
+  bypassing this app's API entirely (simulating a genuine external
+  sender) and synced it (`EMAIL_RECEIVED`), then corrupted the stored
+  IMAP password (validly re-encrypted, but wrong) and synced again to
+  produce a real IMAP authentication failure (`EMAIL_SYNC_FAILED`).
+- Verified the full read lifecycle: unread count decremented on
+  `PATCH .../read`, `PATCH .../read-all` marked all remaining unread
+  rows and returned the correct `markedCount`, unread count reached
+  zero, `DELETE` removed a row for real (subsequent `PATCH .../read` on
+  the deleted id correctly 404s).
+- Verified tenant isolation live: registered a second Organization/User,
+  confirmed `GET /notifications` returns an empty list for them, and
+  confirmed attempting to mark the first Organization's notification as
+  read returns `404` (never leaks existence across tenants).
+- Verified the frontend end-to-end via Playwright: bell badge count,
+  dropdown preview, "View all notifications," type filter, search,
+  "Mark all read" clearing both the list and the badge, and delete —
+  screenshotted at every step.
+- `pnpm build` / `pnpm lint` / `pnpm exec tsc --noEmit` all pass clean,
+  repo-wide, for every app and package.
+
 ## Frontend pages
 
 All under `apps/web/app/`, all requiring a logged-in session except
@@ -2946,6 +3270,7 @@ All under `apps/web/app/`, all requiring a logged-in session except
 | `/email/accounts`       | Account settings — connect a mailbox (SMTP+IMAP form), per-account Sync now / Disconnect, live status/last-synced/last-error (Sprint 13).                                                                                                             |
 | `/email/messages`       | The **Inbox** — search, account/direction filters, `DataTable` + pagination, a "Linked to" Contact/Company chip per row, Compose (Sprint 13).                                                                                                         |
 | `/email/messages/[id]`  | Email viewer + **Thread viewer**, combined — every message sharing a thread, oldest first, with Reply pre-filling the same `ComposeDialog` (Sprint 13).                                                                                               |
+| `/notifications`        | Search/filter (type, priority, read state) + paginate every notification, Mark read/Delete per row, Mark all read (Sprint 14).                                                                                                                        |
 
 `/contacts/[id]`, `/companies/[id]`, and (Sprint 5) `/deals/[id]` each
 embed a **Timeline section**
@@ -3159,6 +3484,20 @@ full-width query panel on `/knowledge-base`, just rendered with
   reads as one integrated history section without a merged backend
   query (see Email Integration §Architectural decisions).
 
+**Design choices worth calling out (Notifications, Sprint 14):**
+
+- **A hand-rolled dropdown, not a new popover dependency** — same
+  "no Radix in this project" convention Sprint 13's `Dialog` follows;
+  `NotificationBell`'s panel is a plain absolutely-positioned `div`
+  toggled by local state, closing on an outside click.
+- **The bell fetches on mount, on open, and after mutations — never on
+  an interval** — see Notifications §Performance considerations; there
+  is deliberately no `setInterval` polling anywhere in this component.
+- **One `notificationLink()` helper, not per-entity-type branching
+  scattered across the bell and the list page** — both surfaces call
+  the same function from `lib/notification-link.ts`, so adding a new
+  linkable entity type is a one-line change in one place.
+
 The access token is held in memory only (React context), never
 `localStorage` — see `apps/web/lib/auth-context.tsx`. Built with shadcn/ui
 components (Table, Select, Card, Badge) on Tailwind CSS — polished but
@@ -3178,7 +3517,8 @@ agentcrm/
 │   │   │                   knowledge-base/ (+ [id] — Sprint 9),
 │   │   │                   automation/ (+ new, [id]/edit — Sprint 10),
 │   │   │                   chat/ (Sprint 11, extended Sprint 12),
-│   │   │                   email/ (+ accounts/, messages/[id] — Sprint 13)
+│   │   │                   email/ (+ accounts/, messages/[id] — Sprint 13),
+│   │   │                   notifications/ (Sprint 14)
 │   │   ├── components/    app-shell.tsx, data-table.tsx, pagination-controls.tsx,
 │   │   │                    contacts/contact-form.tsx, companies/company-form.tsx,
 │   │   │                    activities/ (activity-card, activity-form, activity-icon,
@@ -3196,10 +3536,12 @@ agentcrm/
 │   │   │                      tool-card.tsx — Sprint 12),
 │   │   │                    email/ (compose-dialog, account-card, connect-account-form,
 │   │   │                      message-bubble, email-history-card — Sprint 13),
+│   │   │                    notifications/ (notification-bell.tsx — Sprint 14),
 │   │   │                    ui/ (+ switch.tsx — Sprint 10; dialog.tsx — Sprint 13)
 │   │   └── lib/            api-client.ts, auth-context.tsx, format.ts (relative-time/
 │   │                         date-grouping/currency-formatting helpers),
-│   │                         strip-html.ts (Sprint 13 — see README §Security)
+│   │                         strip-html.ts (Sprint 13 — see README §Security),
+│   │                         notification-link.ts (Sprint 14)
 │   └── api/             NestJS backend
 │       └── src/
 │           ├── auth/          Register/login/refresh/logout/me, guards, JWT strategy
@@ -3303,6 +3645,17 @@ agentcrm/
 │           │                            (EmailAccountsRepository, EmailMessagesRepository),
 │           │                            formatting/ (buildEmailSnippet), dto/,
 │           │                            EmailController (10 routes)
+│           ├── notifications/           Notifications — Sprint 14. No feature-module
+│           │                            imports at all — see README. notifications.service.ts
+│           │                            (list/unread/markRead/markAllRead/remove),
+│           │                            notification-delivery.service.ts (the 14
+│           │                            stacked @OnEvent listeners, 2 methods),
+│           │                            formatting/ (notification-formatter.util.ts —
+│           │                            the one place that knows event -> title/body/
+│           │                            priority), interfaces/ (NotificationEventPayload,
+│           │                            the 10-event-name vocabulary), repositories/
+│           │                            (NotificationsRepository), dto/,
+│           │                            NotificationsController (5 routes)
 │           ├── prisma/            PrismaService/PrismaModule
 │           ├── health/             GET /health (public)
 │           └── config/              Environment validation (incl. AI_*/OLLAMA_BASE_URL,
@@ -3320,6 +3673,8 @@ agentcrm/
 │   │                       AgentToolDefinition (Sprint 12),
 │   │                       EmailAccount/EmailMessage/EmailAttachment/
 │   │                       ConnectEmailAccountInput/SendEmailInput (Sprint 13),
+│   │                       Notification/NotificationType/NotificationPriority/
+│   │                       MarkAllReadResult (Sprint 14),
 │   │                       pagination, etc.) — has a real build step; see note below
 │   └── ui/                Placeholder for a shared component library
 ├── prisma/
@@ -3331,10 +3686,11 @@ agentcrm/
 │   │                        Document, DocumentChunk, DocumentQueryLog,
 │   │                        Workflow, WorkflowAction,
 │   │                        Conversation, ConversationMessage,
-│   │                        EmailAccount, EmailMessage, EmailAttachment
+│   │                        EmailAccount, EmailMessage, EmailAttachment,
+│   │                        Notification
 │   ├── seed.ts               Seeds OWNER/ADMIN/MEMBER roles + permissions (org-management
 │   │                            + ten CRM resource keys granted to every role — Sprint 12;
-│   │                            no new permission for Sprint 13 — see README)
+│   │                            no new permission for Sprint 13 or 14 — see README)
 │   └── migrations/
 ├── docker/
 │   └── postgres/init/       Runs once against an empty Postgres data dir
@@ -3378,7 +3734,7 @@ Run from the repo root:
   files before every commit ([`.husky/pre-commit`](.husky/pre-commit)).
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
   install → lint → typecheck on every push and pull request against `main`.
-- No automated tests yet (explicitly out of scope through Sprint 13) — the
+- No automated tests yet (explicitly out of scope through Sprint 14) — the
   layered architecture (Controller → Service → Repository, everything
   injected) is structured so unit tests can mock each layer's
   dependencies when they're added.

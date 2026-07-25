@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { AiSummaryResponse } from '@agentcrm/types';
 import { ContactsService } from '../contacts/contacts.service';
 import { DealsService } from '../deals/deals.service';
@@ -6,6 +7,7 @@ import { ActivitiesService } from '../activities/activities.service';
 import { AiService } from '../ai/ai.service';
 import { formatDealsForPrompt } from './formatting/format-deals.util';
 import { formatActivitiesForPrompt } from './formatting/format-activities.util';
+import { notifySummaryGenerated } from './notify-summary-generated.util';
 
 const RECENT_DEALS_LIMIT = 5;
 const RECENT_ACTIVITY_LIMIT = 8;
@@ -23,11 +25,13 @@ export class ContactSummaryService {
     private readonly dealsService: DealsService,
     private readonly activitiesService: ActivitiesService,
     private readonly aiService: AiService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async summarize(
     contactId: string,
     organizationId: string,
+    userId: string,
   ): Promise<AiSummaryResponse> {
     const contact = await this.contactsService.findOne(
       contactId,
@@ -49,7 +53,7 @@ export class ContactSummaryService {
       }),
     ]);
 
-    return this.aiService.generateSummary(
+    const result = await this.aiService.generateSummary(
       'contact-summary',
       {
         contactName: `${contact.firstName} ${contact.lastName}`,
@@ -61,5 +65,17 @@ export class ContactSummaryService {
       },
       { entityType: 'contact', entityId: contactId },
     );
+
+    await notifySummaryGenerated(
+      this.eventEmitter,
+      organizationId,
+      userId,
+      'contact',
+      contactId,
+      'Contact',
+      result,
+    );
+
+    return result;
   }
 }

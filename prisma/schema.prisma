@@ -75,6 +75,7 @@ model Organization {
   conversations     Conversation[]
   emailAccounts     EmailAccount[]
   emailMessages     EmailMessage[]
+  notifications     Notification[]
 
   @@map("organizations")
 }
@@ -113,6 +114,7 @@ model User {
   createdWorkflows      Workflow[]
   conversations         Conversation[]
   emailAccounts         EmailAccount[]
+  notifications         Notification[]
 
   @@map("users")
 }
@@ -1447,4 +1449,107 @@ model EmailAttachment {
 
   @@index([emailMessageId])
   @@map("email_attachments")
+}
+
+// =============================================================================
+// Sprint 14 — Notifications & Activity Feed
+//
+// In-app notifications only — no email/push/SMS, no WebSocket, no
+// polling background worker (see README.md "Notifications" for the full
+// scope boundary). Every Notification is created synchronously, inside
+// the same request that produced the event it describes, by
+// NotificationDeliveryService reacting to a domain event emitted over
+// the same global EventEmitter2 bus Sprint 10's Workflows already
+// established — see docs/04_ARCHITECTURE.md §"Event-driven architecture
+// (internal)", which names "sending a Notification" as its own example
+// of a side effect that belongs on the event bus, not hard-coded into
+// the triggering Service.
+// =============================================================================
+
+// One value per notification source named in the brief — 16 total. Kept
+// as its own enum (not reusing WorkflowEvent) because it's a different
+// vocabulary: WorkflowEvent is "what a Workflow can trigger on" (a
+// narrower, Workflow-condition-shaped list); NotificationType is "what a
+// User can be told happened," which spans modules WorkflowEvent knows
+// nothing about (AI, RAG, Chat, Agent, Email).
+enum NotificationType {
+  DEAL_CREATED
+  DEAL_MOVED
+  DEAL_WON
+  DEAL_LOST
+  COMPANY_CREATED
+  CONTACT_CREATED
+  WORKFLOW_EXECUTED
+  WORKFLOW_FAILED
+  AI_SUMMARY_GENERATED
+  AI_SALES_GENERATED
+  RAG_DOCUMENT_UPLOADED
+  CHAT_CONVERSATION_STARTED
+  AGENT_TOOL_EXECUTED
+  EMAIL_RECEIVED
+  EMAIL_SENT
+  EMAIL_SYNC_FAILED
+}
+
+// Reuses DealPriority's exact vocabulary (LOW/MEDIUM/HIGH/URGENT) rather
+// than inventing a second one — see NotificationFormatterService for how
+// each NotificationType maps to a priority.
+enum NotificationPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+// ---------------------------------------------------------------------------
+// Notification — one in-app alert for one User. Deliberately the exact
+// field list the brief specifies, no more — same "no more than what's
+// named" discipline as Sprint 11's ConversationMessage. No `updatedAt`:
+// `readAt` already captures the one mutation a Notification ever
+// undergoes (being marked read), so a separate `updatedAt` would only
+// duplicate that same information. No soft delete either — deleting a
+// notification is a real removal (see the brief's "No notification
+// history table"), the same lean-join posture as Sprint 1's
+// RolePermission and Sprint 2's ContactTag.
+//
+// `entityType`/`entityId` are a deliberately untyped, polymorphic
+// reference — same pattern docs/02_DATABASE.md describes for Audit Logs
+// ("reference whatever entity the action touched... generically, so the
+// log can grow to cover new entity types without a schema change") and
+// the one `AiService.generateSummary`/`generateRecommendation` already
+// use for their own `entityType` context parameter. No foreign key: a
+// Notification can point at a Deal, a Document, a Conversation, or an
+// EmailMessage, and forcing one FK column per possible target would
+// mean a new migration for every future notification source.
+// ---------------------------------------------------------------------------
+model Notification {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+  userId         String @map("user_id")
+
+  title      String
+  body       String
+  type       NotificationType
+  priority   NotificationPriority @default(MEDIUM)
+  entityType String?              @map("entity_type")
+  entityId   String?              @map("entity_id")
+  readAt     DateTime?            @map("read_at")
+  metadata   Json?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  user         User         @relation(fields: [userId], references: [id])
+
+  // Every query is scoped by (organizationId, userId) first — a
+  // Notification is exactly as user-private as an EmailAccount/
+  // Conversation (Sprints 11/13), never Organization-shared. The three
+  // trailing columns match this sprint's actual query shapes: the
+  // unread-badge/list (readAt), the general feed (createdAt), and the
+  // type/priority filters — see docs/02_DATABASE.md §9 (Performance).
+  @@index([organizationId, userId, readAt, createdAt])
+  @@index([organizationId, userId, createdAt])
+  @@index([organizationId, userId, type])
+  @@index([organizationId, userId, priority])
+  @@map("notifications")
 }

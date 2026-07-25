@@ -1,10 +1,12 @@
 import { Injectable } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { AiSummaryResponse } from '@agentcrm/types';
 import { DealsService } from '../deals/deals.service';
 import { PipelinesService } from '../pipelines/pipelines.service';
 import { ActivitiesService } from '../activities/activities.service';
 import { AiService } from '../ai/ai.service';
 import { formatActivitiesForPrompt } from './formatting/format-activities.util';
+import { notifySummaryGenerated } from './notify-summary-generated.util';
 
 const RECENT_ACTIVITY_LIMIT = 8;
 
@@ -21,11 +23,13 @@ export class DealSummaryService {
     private readonly pipelinesService: PipelinesService,
     private readonly activitiesService: ActivitiesService,
     private readonly aiService: AiService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async summarize(
     dealId: string,
     organizationId: string,
+    userId: string,
   ): Promise<AiSummaryResponse> {
     const deal = await this.dealsService.findOne(dealId, organizationId);
 
@@ -39,7 +43,7 @@ export class DealSummaryService {
 
     const stage = pipeline.stages.find((s) => s.id === deal.stageId);
 
-    return this.aiService.generateSummary(
+    const result = await this.aiService.generateSummary(
       'deal-summary',
       {
         dealName: deal.name,
@@ -53,5 +57,17 @@ export class DealSummaryService {
       },
       { entityType: 'deal', entityId: dealId },
     );
+
+    await notifySummaryGenerated(
+      this.eventEmitter,
+      organizationId,
+      userId,
+      'deal',
+      dealId,
+      'Deal',
+      result,
+    );
+
+    return result;
   }
 }

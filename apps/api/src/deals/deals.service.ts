@@ -412,6 +412,7 @@ export class DealsService {
     return {
       dealId: deal.id,
       dealName: deal.name,
+      ownerId: deal.ownerId,
       pipelineId: deal.pipelineId,
       stageId: deal.stageId,
       stageName: stage?.name,

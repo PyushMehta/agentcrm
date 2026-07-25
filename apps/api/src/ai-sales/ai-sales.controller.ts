@@ -38,7 +38,11 @@ export class AiSalesController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<AiRecommendationResponse> {
-    return this.salesAssistantService.getNextAction(id, user.organizationId);
+    return this.salesAssistantService.getNextAction(
+      id,
+      user.organizationId,
+      user.userId,
+    );
   }
 
   @Get('deals/:id/coaching')
@@ -46,7 +50,11 @@ export class AiSalesController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<AiRecommendationResponse> {
-    return this.salesAssistantService.getCoaching(id, user.organizationId);
+    return this.salesAssistantService.getCoaching(
+      id,
+      user.organizationId,
+      user.userId,
+    );
   }
 
   @Get('deals/:id/follow-up')
@@ -57,6 +65,7 @@ export class AiSalesController {
     return this.salesAssistantService.getFollowUpSuggestion(
       id,
       user.organizationId,
+      user.userId,
     );
   }
 
@@ -65,7 +74,11 @@ export class AiSalesController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<AiRecommendationResponse> {
-    return this.salesAssistantService.getRiskAnalysis(id, user.organizationId);
+    return this.salesAssistantService.getRiskAnalysis(
+      id,
+      user.organizationId,
+      user.userId,
+    );
   }
 
   @Get('contacts/:id/email')
@@ -73,6 +86,10 @@ export class AiSalesController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<AiEmailDraftResponse> {
-    return this.salesAssistantService.getFollowUpEmail(id, user.organizationId);
+    return this.salesAssistantService.getFollowUpEmail(
+      id,
+      user.organizationId,
+      user.userId,
+    );
   }
 }

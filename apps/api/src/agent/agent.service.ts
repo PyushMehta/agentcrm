@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import type {
   AgentResponse,
@@ -45,6 +46,7 @@ export class AgentService {
     private readonly conversationsService: ConversationsService,
     private readonly conversationsRepository: ConversationsRepository,
     private readonly messagesRepository: ConversationMessagesRepository,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   /**
@@ -275,6 +277,13 @@ export class AgentService {
       userId,
     );
 
+    await this.notifyToolExecuted(
+      organizationId,
+      userId,
+      conversationId,
+      tool.name,
+    );
+
     const generation = await this.aiService.generateToolResponse(
       'tool-response',
       {
@@ -325,5 +334,32 @@ export class AgentService {
         model: generation.model,
       },
     };
+  }
+
+  /** Sprint 14 — fired as soon as the tool call itself finishes (success
+   * or failure both count as "the agent executed a tool"; a failed tool
+   * is still an action worth surfacing, not a silent no-op), not gated
+   * on whether `generateToolResponse` afterward succeeds. Never allowed
+   * to throw back into the caller — same "notification failures must
+   * never break a real feature" rule every other `emitWorkflowEvent`-
+   * shaped method in this codebase follows. */
+  private async notifyToolExecuted(
+    organizationId: string,
+    userId: string,
+    conversationId: string,
+    toolName: string,
+  ): Promise<void> {
+    try {
+      await this.eventEmitter.emitAsync('AGENT_TOOL_EXECUTED', {
+        organizationId,
+        userId,
+        event: 'AGENT_TOOL_EXECUTED',
+        entityType: 'conversation',
+        entityId: conversationId,
+        context: { toolName },
+      });
+    } catch {
+      // Swallowed deliberately — see this method's doc comment.
+    }
   }
 }
