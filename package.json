@@ -1,0 +1,42 @@
+{
+  "name": "agentcrm",
+  "private": true,
+  "version": "0.0.0",
+  "description": "AgentCRM — AI-native CRM starter kit (monorepo root)",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev:web": "pnpm --filter @agentcrm/web dev",
+    "dev:api": "pnpm --filter @agentcrm/api dev",
+    "build": "pnpm -r --filter=./apps/* --filter=./packages/* build",
+    "lint": "pnpm -r --filter=./apps/* --filter=./packages/* lint",
+    "typecheck": "pnpm -r --filter=./apps/* --filter=./packages/* typecheck",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:seed": "prisma db seed",
+    "db:studio": "prisma studio",
+    "postinstall": "pnpm --filter @agentcrm/types build",
+    "prepare": "husky"
+  },
+  "prisma": {
+    "seed": "ts-node --compiler-options {\"module\":\"CommonJS\"} prisma/seed.ts"
+  },
+  "devDependencies": {
+    "@prisma/client": "5.22.0",
+    "husky": "^9.1.6",
+    "lint-staged": "^15.2.10",
+    "prettier": "^3.3.3",
+    "prisma": "5.22.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.5.4"
+  },
+  "lint-staged": {
+    "apps/web/**/*.{ts,tsx}": "pnpm --filter @agentcrm/web exec eslint --fix",
+    "apps/api/**/*.ts": "pnpm --filter @agentcrm/api exec eslint --fix",
+    "**/*.{ts,tsx,js,mjs,json,md,yml,yaml}": "prettier --write"
+  }
+}

@@ -1,0 +1,32 @@
+# AgentCRM — local development infrastructure.
+#
+# Sprint 0 scope: Postgres only. apps/web and apps/api are run directly on
+# the host (`pnpm dev:web`, `pnpm dev:api`) during early development for
+# fast reload; their own Dockerfiles (docker/web.Dockerfile,
+# docker/api.Dockerfile) are added in a later sprint once the apps have
+# something real to containerize — see docs/04_ARCHITECTURE.md §11.
+#
+# Variables below (POSTGRES_*) are read from the root `.env` file, which
+# docker compose loads automatically because it sits next to this file.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - '${POSTGRES_PORT}:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:

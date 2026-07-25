@@ -1,0 +1,38 @@
+name: CI
+
+# Sprint 0 scope: install, lint, typecheck — the three checks explicitly
+# required for the project foundation. Build/test gates are added once
+# there's real feature code for them to protect (see docs/PRODUCT_STRUCTURE.md
+# §8, which documents this pipeline as the enforcement mechanism for
+# docs/12_CODING_STANDARDS.md).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  install-lint-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck

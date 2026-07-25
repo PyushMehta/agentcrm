@@ -1,0 +1,253 @@
+import {
+  ConflictException,
+  forwardRef,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  CompaniesRepository,
+  CompanyFilters,
+  CompanySort,
+} from './companies.repository';
+import { CompanyTagsRepository } from './repositories/company-tags.repository';
+import { CreateCompanyDto } from './dto/create-company.dto';
+import { UpdateCompanyDto } from './dto/update-company.dto';
+import { QueryCompaniesDto } from './dto/query-companies.dto';
+import { CompanyResponseDto } from './dto/company-response.dto';
+import { PaginatedCompaniesResponseDto } from './dto/paginated-companies-response.dto';
+import { ContactsService } from '../contacts/contacts.service';
+import { PaginatedContactsResponseDto } from '../contacts/dto/paginated-contacts-response.dto';
+
+/**
+ * Owns Company business rules: duplicate-domain checking, tag resolution,
+ * response shaping, and (via `contactsService`) answering "which contacts
+ * work here." Every method takes `organizationId` explicitly and passes
+ * it straight through to the Repository — identical enforcement pattern
+ * to Sprint 2's ContactsService. See docs/AUTHENTICATION.md §8 and
+ * docs/02_DATABASE.md §4.
+ *
+ * `forwardRef(() => ContactsService)` exists because Companies and
+ * Contacts have a genuine bidirectional dependency at the domain level —
+ * a Contact needs to verify its `companyId` belongs to the caller's
+ * Organization (ContactsService → CompaniesService), and a Company needs
+ * to list its Contacts (CompaniesService → ContactsService). NestJS's
+ * forwardRef is the standard, documented way to wire two modules that
+ * legitimately depend on each other, rather than collapsing them into one
+ * module or letting one Repository reach into the other's table.
+ */
+@Injectable()
+export class CompaniesService {
+  constructor(
+    private readonly companiesRepository: CompaniesRepository,
+    private readonly companyTagsRepository: CompanyTagsRepository,
+    @Inject(forwardRef(() => ContactsService))
+    private readonly contactsService: ContactsService,
+  ) {}
+
+  async create(
+    organizationId: string,
+    createdById: string,
+    dto: CreateCompanyDto,
+  ): Promise<CompanyResponseDto> {
+    if (dto.domain) {
+      await this.assertDomainAvailable(organizationId, dto.domain);
+    }
+
+    const tags = await this.companyTagsRepository.findOrCreateMany(
+      organizationId,
+      createdById,
+      dto.tags ?? [],
+    );
+
+    const company = await this.companiesRepository.create({
+      organizationId,
+      createdById,
+      name: dto.name,
+      legalName: dto.legalName,
+      website: dto.website,
+      domain: dto.domain,
+      email: dto.email,
+      phone: dto.phone,
+      industry: dto.industry,
+      employeeCount: dto.employeeCount,
+      annualRevenue:
+        dto.annualRevenue === undefined ? undefined : BigInt(dto.annualRevenue),
+      description: dto.description,
+      linkedin: dto.linkedin,
+      twitter: dto.twitter,
+      addressLine1: dto.addressLine1,
+      addressLine2: dto.addressLine2,
+      city: dto.city,
+      state: dto.state,
+      country: dto.country,
+      postalCode: dto.postalCode,
+      timezone: dto.timezone,
+      notes: dto.notes,
+      tagIds: tags.map((tag) => tag.id),
+    });
+
+    return CompanyResponseDto.fromEntity(company);
+  }
+
+  async findOne(
+    id: string,
+    organizationId: string,
+  ): Promise<CompanyResponseDto> {
+    const company = await this.companiesRepository.findById(id, organizationId);
+    if (!company) {
+      throw new NotFoundException(`Company ${id} was not found.`);
+    }
+    return CompanyResponseDto.fromEntity(company);
+  }
+
+  async findAll(
+    organizationId: string,
+    query: QueryCompaniesDto,
+  ): Promise<PaginatedCompaniesResponseDto> {
+    const filters: CompanyFilters = {
+      search: query.search,
+      industry: query.industry,
+      country: query.country,
+      employeeCountMin: query.employeeCountMin,
+      employeeCountMax: query.employeeCountMax,
+    };
+    const sort: CompanySort = { field: query.sortBy, order: query.sortOrder };
+
+    const { items, total } = await this.companiesRepository.findManyPaginated(
+      organizationId,
+      filters,
+      sort,
+      query.page,
+      query.limit,
+    );
+
+    return PaginatedCompaniesResponseDto.build(
+      items.map((item) => CompanyResponseDto.fromEntity(item)),
+      total,
+      query.page,
+      query.limit,
+    );
+  }
+
+  async update(
+    id: string,
+    organizationId: string,
+    createdById: string,
+    dto: UpdateCompanyDto,
+  ): Promise<CompanyResponseDto> {
+    const existing = await this.companiesRepository.findById(
+      id,
+      organizationId,
+    );
+    if (!existing) {
+      throw new NotFoundException(`Company ${id} was not found.`);
+    }
+
+    if (dto.domain && dto.domain !== existing.domain) {
+      await this.assertDomainAvailable(organizationId, dto.domain, id);
+    }
+
+    let tagIds: string[] | undefined;
+    if (dto.tags !== undefined) {
+      const tags = await this.companyTagsRepository.findOrCreateMany(
+        organizationId,
+        createdById,
+        dto.tags,
+      );
+      tagIds = tags.map((tag) => tag.id);
+    }
+
+    const updated = await this.companiesRepository.update(id, {
+      name: dto.name,
+      legalName: dto.legalName,
+      website: dto.website,
+      domain: dto.domain,
+      email: dto.email,
+      phone: dto.phone,
+      industry: dto.industry,
+      employeeCount: dto.employeeCount,
+      annualRevenue:
+        dto.annualRevenue === undefined ? undefined : BigInt(dto.annualRevenue),
+      description: dto.description,
+      linkedin: dto.linkedin,
+      twitter: dto.twitter,
+      addressLine1: dto.addressLine1,
+      addressLine2: dto.addressLine2,
+      city: dto.city,
+      state: dto.state,
+      country: dto.country,
+      postalCode: dto.postalCode,
+      timezone: dto.timezone,
+      notes: dto.notes,
+      tagIds,
+    });
+
+    return CompanyResponseDto.fromEntity(updated);
+  }
+
+  async remove(id: string, organizationId: string): Promise<void> {
+    const existing = await this.companiesRepository.findById(
+      id,
+      organizationId,
+    );
+    if (!existing) {
+      throw new NotFoundException(`Company ${id} was not found.`);
+    }
+    await this.companiesRepository.softDelete(id);
+  }
+
+  async getContacts(
+    id: string,
+    organizationId: string,
+    page: number,
+    limit: number,
+  ): Promise<PaginatedContactsResponseDto> {
+    // 404s on a foreign/nonexistent company before ever touching Contacts —
+    // same "don't leak existence across tenants" posture as everywhere
+    // else in this codebase (see docs/AUTHENTICATION.md §8).
+    await this.findOne(id, organizationId);
+    return this.contactsService.findAllByCompany(
+      organizationId,
+      id,
+      page,
+      limit,
+    );
+  }
+
+  /** Used by ContactsService to verify a client-supplied `companyId`
+   * actually belongs to the caller's Organization before a Contact is
+   * ever linked to it — never trusted at face value just because the
+   * foreign key itself is valid. See docs/02_DATABASE.md §4. */
+  async assertBelongsToOrganization(
+    companyId: string,
+    organizationId: string,
+  ): Promise<void> {
+    const company = await this.companiesRepository.findById(
+      companyId,
+      organizationId,
+    );
+    if (!company) {
+      throw new NotFoundException(
+        `Company ${companyId} was not found in this organization.`,
+      );
+    }
+  }
+
+  private async assertDomainAvailable(
+    organizationId: string,
+    domain: string,
+    excludeCompanyId?: string,
+  ): Promise<void> {
+    const existing = await this.companiesRepository.findByDomain(
+      organizationId,
+      domain,
+      excludeCompanyId,
+    );
+    if (existing) {
+      throw new ConflictException(
+        `A company with domain "${domain}" already exists in this organization.`,
+      );
+    }
+  }
+}

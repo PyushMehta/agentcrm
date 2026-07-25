@@ -1,0 +1,363 @@
+import {
+  forwardRef,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import type { Prisma, PipelineStage } from '@prisma/client';
+import { DealsRepository, DealFilters, DealSort } from './deals.repository';
+import { DealTagsRepository } from './repositories/deal-tags.repository';
+import { CreateDealDto } from './dto/create-deal.dto';
+import { UpdateDealDto } from './dto/update-deal.dto';
+import { MoveDealDto } from './dto/move-deal.dto';
+import { QueryDealsDto } from './dto/query-deals.dto';
+import { QueryBoardDto } from './dto/query-board.dto';
+import { DealResponseDto } from './dto/deal-response.dto';
+import { PaginatedDealsResponseDto } from './dto/paginated-deals-response.dto';
+import { DealBoardCardDto } from './dto/deal-board-card.dto';
+import { ContactsService } from '../contacts/contacts.service';
+import { CompaniesService } from '../companies/companies.service';
+import { MembershipsService } from '../organizations/memberships.service';
+import { PipelinesService } from '../pipelines/pipelines.service';
+import { StagesService } from '../pipelines/stages.service';
+
+interface DerivedStatusFields {
+  status: 'OPEN' | 'WON' | 'LOST';
+  wonAt: Date | null;
+  lostAt: Date | null;
+  closedReason: string | null;
+}
+
+/**
+ * Owns Deal business rules: existence/ownership checks on every foreign
+ * key a client can supply (pipelineId, stageId, companyId,
+ * primaryContactId, ownerId), the Stage→Status derivation that keeps a
+ * Deal's `status`/`wonAt`/`lostAt` in sync with the Stage it's moved
+ * into, and response shaping. Every method takes `organizationId`
+ * explicitly and passes it straight through to the Repository — same
+ * enforcement pattern as every prior sprint's Service.
+ *
+ * `forwardRef(() => PipelinesService)`/`forwardRef(() => StagesService)`
+ * exist because Deals and Pipelines have a genuine bidirectional
+ * dependency, exactly like Sprint 3's Contacts↔Companies: a Deal needs
+ * to verify its pipelineId/stageId belong to the caller's Organization
+ * and look up the destination Stage's isWon/isLost flags
+ * (DealsService → PipelinesService/StagesService), and a Pipeline's
+ * Kanban board needs its Deals (PipelinesService → DealsService, see
+ * `getBoardData` below).
+ */
+@Injectable()
+export class DealsService {
+  constructor(
+    private readonly dealsRepository: DealsRepository,
+    private readonly dealTagsRepository: DealTagsRepository,
+    private readonly contactsService: ContactsService,
+    private readonly companiesService: CompaniesService,
+    private readonly membershipsService: MembershipsService,
+    @Inject(forwardRef(() => PipelinesService))
+    private readonly pipelinesService: PipelinesService,
+    @Inject(forwardRef(() => StagesService))
+    private readonly stagesService: StagesService,
+  ) {}
+
+  async create(
+    organizationId: string,
+    createdById: string,
+    dto: CreateDealDto,
+  ): Promise<DealResponseDto> {
+    await this.pipelinesService.assertBelongsToOrganization(
+      dto.pipelineId,
+      organizationId,
+    );
+    const stage = await this.stagesService.findValidatedStage(
+      dto.stageId,
+      dto.pipelineId,
+      organizationId,
+    );
+
+    if (dto.companyId) {
+      await this.companiesService.assertBelongsToOrganization(
+        dto.companyId,
+        organizationId,
+      );
+    }
+    if (dto.primaryContactId) {
+      await this.contactsService.assertBelongsToOrganization(
+        dto.primaryContactId,
+        organizationId,
+      );
+    }
+
+    const ownerId = dto.ownerId ?? createdById;
+    if (dto.ownerId) {
+      await this.assertIsOrganizationMember(dto.ownerId, organizationId);
+    }
+
+    const tags = await this.dealTagsRepository.findOrCreateMany(
+      organizationId,
+      createdById,
+      dto.tags ?? [],
+    );
+
+    const derived = this.deriveStatusFields(stage);
+
+    const deal = await this.dealsRepository.create({
+      organizationId,
+      createdById,
+      pipelineId: dto.pipelineId,
+      stageId: dto.stageId,
+      companyId: dto.companyId,
+      primaryContactId: dto.primaryContactId,
+      ownerId,
+      name: dto.name,
+      description: dto.description,
+      value:
+        dto.value === undefined ? undefined : BigInt(Math.round(dto.value)),
+      currency: dto.currency,
+      probability: dto.probability,
+      expectedCloseDate: dto.expectedCloseDate
+        ? new Date(dto.expectedCloseDate)
+        : undefined,
+      priority: dto.priority,
+      status: derived.status,
+      wonAt: derived.wonAt ?? undefined,
+      lostAt: derived.lostAt ?? undefined,
+      metadata: dto.metadata as Prisma.InputJsonValue | undefined,
+      tagIds: tags.map((tag) => tag.id),
+    });
+
+    return DealResponseDto.fromEntity(deal);
+  }
+
+  async findOne(id: string, organizationId: string): Promise<DealResponseDto> {
+    const deal = await this.dealsRepository.findById(id, organizationId);
+    if (!deal) {
+      throw new NotFoundException(`Deal ${id} was not found.`);
+    }
+    return DealResponseDto.fromEntity(deal);
+  }
+
+  async findAll(
+    organizationId: string,
+    query: QueryDealsDto,
+  ): Promise<PaginatedDealsResponseDto> {
+    const filters: DealFilters = {
+      search: query.search,
+      pipelineId: query.pipelineId,
+      stageId: query.stageId,
+      ownerId: query.ownerId,
+      companyId: query.companyId,
+      primaryContactId: query.primaryContactId,
+      priority: query.priority,
+      status: query.status,
+      expectedCloseFrom: query.expectedCloseFrom
+        ? new Date(query.expectedCloseFrom)
+        : undefined,
+      expectedCloseTo: query.expectedCloseTo
+        ? new Date(query.expectedCloseTo)
+        : undefined,
+    };
+    const sort: DealSort = { field: query.sortBy, order: query.sortOrder };
+
+    const { items, total } = await this.dealsRepository.findManyPaginated(
+      organizationId,
+      filters,
+      sort,
+      query.page,
+      query.limit,
+    );
+
+    return PaginatedDealsResponseDto.build(
+      items.map((item) => DealResponseDto.fromEntity(item)),
+      total,
+      query.page,
+      query.limit,
+    );
+  }
+
+  /** Used by PipelinesController's board endpoint via PipelinesService —
+   * every active Deal in one Pipeline, shaped as lean board cards. See
+   * DealsRepository.findAllForBoard for why this is one unpaginated
+   * query grouped client-side rather than one query per Stage. */
+  async getBoardData(
+    organizationId: string,
+    pipelineId: string,
+    query: QueryBoardDto,
+  ): Promise<DealBoardCardDto[]> {
+    const deals = await this.dealsRepository.findAllForBoard(organizationId, {
+      pipelineId,
+      search: query.search,
+      ownerId: query.ownerId,
+      priority: query.priority,
+      expectedCloseFrom: query.expectedCloseFrom
+        ? new Date(query.expectedCloseFrom)
+        : undefined,
+      expectedCloseTo: query.expectedCloseTo
+        ? new Date(query.expectedCloseTo)
+        : undefined,
+    });
+    return deals.map((deal) => DealBoardCardDto.fromEntity(deal));
+  }
+
+  async update(
+    id: string,
+    organizationId: string,
+    dto: UpdateDealDto,
+  ): Promise<DealResponseDto> {
+    const existing = await this.dealsRepository.findById(id, organizationId);
+    if (!existing) {
+      throw new NotFoundException(`Deal ${id} was not found.`);
+    }
+
+    if (dto.companyId && dto.companyId !== existing.companyId) {
+      await this.companiesService.assertBelongsToOrganization(
+        dto.companyId,
+        organizationId,
+      );
+    }
+    if (
+      dto.primaryContactId &&
+      dto.primaryContactId !== existing.primaryContactId
+    ) {
+      await this.contactsService.assertBelongsToOrganization(
+        dto.primaryContactId,
+        organizationId,
+      );
+    }
+    if (dto.ownerId && dto.ownerId !== existing.ownerId) {
+      await this.assertIsOrganizationMember(dto.ownerId, organizationId);
+    }
+
+    let tagIds: string[] | undefined;
+    if (dto.tags !== undefined) {
+      const tags = await this.dealTagsRepository.findOrCreateMany(
+        organizationId,
+        existing.createdById,
+        dto.tags,
+      );
+      tagIds = tags.map((tag) => tag.id);
+    }
+
+    const updated = await this.dealsRepository.update(id, {
+      companyId: dto.companyId,
+      primaryContactId: dto.primaryContactId,
+      ownerId: dto.ownerId,
+      name: dto.name,
+      description: dto.description,
+      value:
+        dto.value === undefined ? undefined : BigInt(Math.round(dto.value)),
+      currency: dto.currency,
+      probability: dto.probability,
+      expectedCloseDate: dto.expectedCloseDate
+        ? new Date(dto.expectedCloseDate)
+        : undefined,
+      priority: dto.priority,
+      metadata: dto.metadata as Prisma.InputJsonValue | undefined,
+      tagIds,
+    });
+
+    return DealResponseDto.fromEntity(updated);
+  }
+
+  /** The sole path a Deal's Stage — and, derived from it, `status`/
+   * `wonAt`/`lostAt` — ever changes. See prisma/schema.prisma's Deal
+   * comment for why this is deliberately separate from `update()`. */
+  async move(
+    id: string,
+    organizationId: string,
+    dto: MoveDealDto,
+  ): Promise<DealResponseDto> {
+    const existing = await this.dealsRepository.findById(id, organizationId);
+    if (!existing) {
+      throw new NotFoundException(`Deal ${id} was not found.`);
+    }
+
+    // A Deal's Pipeline is immutable — the destination Stage must belong
+    // to the SAME Pipeline the Deal is already in.
+    const stage = await this.stagesService.findValidatedStage(
+      dto.stageId,
+      existing.pipelineId,
+      organizationId,
+    );
+
+    const derived = this.deriveStatusFields(stage, dto.closedReason);
+
+    const updated = await this.dealsRepository.move(id, {
+      stageId: dto.stageId,
+      status: derived.status,
+      wonAt: derived.wonAt,
+      lostAt: derived.lostAt,
+      closedReason: derived.closedReason,
+    });
+
+    return DealResponseDto.fromEntity(updated);
+  }
+
+  async remove(id: string, organizationId: string): Promise<void> {
+    const existing = await this.dealsRepository.findById(id, organizationId);
+    if (!existing) {
+      throw new NotFoundException(`Deal ${id} was not found.`);
+    }
+    await this.dealsRepository.softDelete(id);
+  }
+
+  /** Used by ActivitiesService (Sprint 5 extends Sprint 4's Activity
+   * with `dealId` — see prisma/schema.prisma) to verify a client-
+   * supplied `dealId` actually belongs to the caller's Organization
+   * before an Activity is ever linked to it. Same posture as
+   * ContactsService/CompaniesService's identically-named methods. */
+  async assertBelongsToOrganization(
+    dealId: string,
+    organizationId: string,
+  ): Promise<void> {
+    const deal = await this.dealsRepository.findById(dealId, organizationId);
+    if (!deal) {
+      throw new NotFoundException(
+        `Deal ${dealId} was not found in this organization.`,
+      );
+    }
+  }
+
+  /** A Deal's `status`/`wonAt`/`lostAt`/`closedReason` are always
+   * derived from the Stage it currently sits in — never independently
+   * settable — so moving a card between board columns and creating a
+   * Deal directly into a Won/Lost Stage (e.g. importing historical
+   * closed deals) both go through this one rule. */
+  private deriveStatusFields(
+    stage: PipelineStage,
+    closedReason?: string,
+  ): DerivedStatusFields {
+    if (stage.isWon) {
+      return {
+        status: 'WON',
+        wonAt: new Date(),
+        lostAt: null,
+        closedReason: null,
+      };
+    }
+    if (stage.isLost) {
+      return {
+        status: 'LOST',
+        wonAt: null,
+        lostAt: new Date(),
+        closedReason: closedReason ?? null,
+      };
+    }
+    return { status: 'OPEN', wonAt: null, lostAt: null, closedReason: null };
+  }
+
+  private async assertIsOrganizationMember(
+    userId: string,
+    organizationId: string,
+  ): Promise<void> {
+    const membership = await this.membershipsService.findByUserAndOrganization(
+      userId,
+      organizationId,
+    );
+    if (!membership) {
+      throw new NotFoundException(
+        `User ${userId} was not found in this organization.`,
+      );
+    }
+  }
+}
