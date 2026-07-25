@@ -1,12 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, RotateCcw, Send, Sparkles } from 'lucide-react';
+import { Check, Copy, RotateCcw, Send, Sparkles, Wrench } from 'lucide-react';
 import type { ConversationMessage, RagConfidenceLevel } from '@agentcrm/types';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { MarkdownContent } from '@/components/activities/markdown-content';
+import { ToolCard } from './tool-card';
 import { cn } from '@/lib/utils';
 
 const CONFIDENCE_STYLES: Record<RagConfidenceLevel, string> = {
@@ -32,6 +33,10 @@ export function ChatThread({
   onInputChange,
   onSend,
   onRetry,
+  pendingConfirmation,
+  isConfirming,
+  onConfirmTool,
+  onCancelTool,
 }: {
   messages: ConversationMessage[];
   isLoadingThread: boolean;
@@ -41,12 +46,22 @@ export function ChatThread({
   onInputChange: (value: string) => void;
   onSend: () => void;
   onRetry: () => void;
+  /** Set when `POST /agent/decide` returned `requiresConfirmation: true`
+   * — a proposed WRITE tool call awaiting the user's explicit Confirm/
+   * Cancel, per Sprint 12. Nothing has executed yet. */
+  pendingConfirmation: {
+    tool: string;
+    arguments: Record<string, unknown>;
+  } | null;
+  isConfirming: boolean;
+  onConfirmTool: () => void;
+  onCancelTool: () => void;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, isSending, error]);
+  }, [messages.length, isSending, error, pendingConfirmation]);
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -99,6 +114,18 @@ export function ChatThread({
           </div>
         )}
 
+        {pendingConfirmation && (
+          <div className="mb-4">
+            <ToolCard
+              tool={pendingConfirmation.tool}
+              toolArguments={pendingConfirmation.arguments}
+              isConfirming={isConfirming}
+              onConfirm={onConfirmTool}
+              onCancel={onCancelTool}
+            />
+          </div>
+        )}
+
         <div ref={bottomRef} />
       </div>
 
@@ -107,14 +134,18 @@ export function ChatThread({
           value={input}
           onChange={(e) => onInputChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Ask a question… (Enter to send, Shift+Enter for a new line)"
+          placeholder={
+            pendingConfirmation
+              ? 'Confirm or cancel the pending action above to continue…'
+              : 'Ask a question… (Enter to send, Shift+Enter for a new line)'
+          }
           rows={2}
-          disabled={isSending}
+          disabled={isSending || Boolean(pendingConfirmation)}
           className="flex-1 resize-none"
         />
         <Button
           onClick={onSend}
-          disabled={isSending || !input.trim()}
+          disabled={isSending || !input.trim() || Boolean(pendingConfirmation)}
           className="self-end"
         >
           <Send className="h-4 w-4" />
@@ -149,6 +180,17 @@ function MessageBubble({ message }: { message: ConversationMessage }) {
           <MarkdownContent content={message.content} />
         )}
       </div>
+
+      {!isUser && message.toolResult && (
+        <div className="flex max-w-[80%] items-center gap-1.5 px-1 text-xs text-muted-foreground">
+          <Wrench className="h-3 w-3" />
+          <span>
+            {message.toolResult.success
+              ? 'Tool ran successfully'
+              : 'Tool failed'}
+          </span>
+        </div>
+      )}
 
       {!isUser && (
         <div className="flex items-center gap-2 px-1">

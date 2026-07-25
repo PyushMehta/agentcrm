@@ -19,6 +19,13 @@ import { ConversationMessagesRepository } from './repositories/conversation-mess
  * Its own `ThrottlerModule.forRoot` (distinct name from `ai-summary`'s/
  * `ai-sales`'s/`rag`'s/`workflows`'s) scopes rate limiting to
  * `ChatController` only.
+ *
+ * Sprint 12: exports `ChatService` and `ConversationsService` so
+ * `AgentModule` can delegate a no-tool decision straight to
+ * `ChatService.sendMessage` (never reimplementing the RAG-chat
+ * pipeline) and reuse `ConversationsService.assertOwned` (never
+ * reimplementing Conversation ownership checks). One-directional
+ * (`AgentModule` imports `ChatModule`, not the reverse).
  */
 @Module({
   imports: [
@@ -28,6 +35,12 @@ import { ConversationMessagesRepository } from './repositories/conversation-mess
   ],
   controllers: [ChatController],
   providers: [
+    ChatService,
+    ConversationsService,
+    ConversationsRepository,
+    ConversationMessagesRepository,
+  ],
+  exports: [
     ChatService,
     ConversationsService,
     ConversationsRepository,

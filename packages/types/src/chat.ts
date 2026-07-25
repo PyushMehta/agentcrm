@@ -13,6 +13,7 @@
  * Assistant" for the full scope boundary.
  */
 import type { RagConfidenceLevel } from './ai';
+import type { ToolExecutionResult } from './agent';
 
 export const CONVERSATION_MESSAGE_ROLES = [
   'USER',
@@ -45,6 +46,12 @@ export interface ConversationMessage {
    * need to re-run retrieval. Null on USER/SYSTEM messages. */
   sources: ChatSource[] | null;
   confidence: RagConfidenceLevel | null;
+  /** Sprint 12 addition — populated on an ASSISTANT message that
+   * followed a tool execution (a read tool, or a confirmed write tool),
+   * so reloading a conversation's history can re-render its tool result
+   * without re-running anything. Null on a plain RAG-grounded answer
+   * with no tool involved, and on USER/SYSTEM messages. */
+  toolResult: ToolExecutionResult | null;
   createdAt: string;
 }
 

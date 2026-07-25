@@ -1,6 +1,10 @@
 import type {
   Activity,
   ActivitiesQueryParams,
+  AgentConfirmInput,
+  AgentDecideInput,
+  AgentResponse,
+  AgentToolDefinition,
   AiEmailDraftResponse,
   AiHealthResponse,
   AiRagAnswerResponse,
@@ -943,4 +947,42 @@ export function regenerateLastMessage(
     method: 'POST',
     accessToken,
   });
+}
+
+// --- AI Agent / Tool Calling (Sprint 12) ---------------------------------
+// `agentDecide` always resolves 200 with `AgentResponse`
+// (`status: 'ok' | 'unavailable'`), same never-throw-for-an-AI-failure
+// contract every AI endpoint in this app follows since Sprint 7. A
+// `status: 'ok'` result with `requiresConfirmation: true` means a WRITE
+// tool was proposed but NOT executed — call `agentConfirm` with the
+// exact same `tool`/`arguments` to actually run it, or just discard the
+// response locally to "cancel" (nothing was ever executed, so there is
+// nothing to undo).
+
+export function agentDecide(
+  accessToken: string,
+  input: AgentDecideInput,
+): Promise<AgentResponse> {
+  return apiFetch('/agent/decide', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function agentConfirm(
+  accessToken: string,
+  input: AgentConfirmInput,
+): Promise<AgentResponse> {
+  return apiFetch('/agent/confirm', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function listAgentTools(
+  accessToken: string,
+): Promise<AgentToolDefinition[]> {
+  return apiFetch('/agent/tools', { accessToken });
 }

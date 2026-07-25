@@ -1,12 +1,17 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import type { ConversationMessage, ConversationSummary } from '@agentcrm/types';
+import type {
+  AgentResponse,
+  ConversationMessage,
+  ConversationSummary,
+} from '@agentcrm/types';
 import { useAuth } from '@/lib/auth-context';
 import {
   listConversations,
   getConversation,
-  sendMessage,
+  agentDecide,
+  agentConfirm,
   regenerateLastMessage,
   renameConversation,
   deleteConversation,
@@ -16,15 +21,29 @@ import { AppShell } from '@/components/app-shell';
 import { ConversationSidebar } from '@/components/chat/conversation-sidebar';
 import { ChatThread } from '@/components/chat/chat-thread';
 
+interface PendingConfirmation {
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
 /**
  * The AI Chat Assistant page (Sprint 11) — a two-pane layout (list +
- * thread), single client component. After every send/regenerate call,
- * the full conversation is re-fetched from the server rather than
+ * thread), single client component. After every send/regenerate/confirm
+ * call, the full conversation is re-fetched from the server rather than
  * patched locally — the server's persisted state is always the source
  * of truth (see README.md "AI Chat Assistant §Frontend re-fetch, not
  * local patching"), which is what keeps a failed generation, a
  * regenerate, and a brand-new conversation all correct without
  * duplicated bookkeeping in this component.
+ *
+ * Sprint 12: sending a message now calls `POST /agent/decide` instead
+ * of `POST /chat` directly — a strict superset of Sprint 11's behavior
+ * (the backend falls through to the exact same RAG-chat pipeline when
+ * no tool applies), so a plain question still behaves identically to
+ * before. The only new UI state is `pendingConfirmation`: set when the
+ * model proposes a WRITE tool, cleared on Confirm (after a real
+ * `POST /agent/confirm` call) or Cancel (purely local — nothing was
+ * ever executed, so there's nothing to undo on the server).
  */
 export default function ChatPage() {
   const { session } = useAuth();
@@ -34,17 +53,16 @@ export default function ChatPage() {
   const [isLoadingList, setIsLoadingList] = useState(true);
   const [isLoadingThread, setIsLoadingThread] = useState(false);
   const [isSending, setIsSending] = useState(false);
+  const [isConfirming, setIsConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [input, setInput] = useState('');
-  // Bumped after any mutation (send/regenerate/rename/delete) to
-  // re-trigger the list-loading effect below — same pattern
-  // `/pipelines` uses, chosen over an imperative `useCallback` reload
-  // function specifically because calling a `useCallback`-memoized
-  // function directly from inside a `useEffect` body trips the
-  // `react-hooks/set-state-in-effect` lint rule (it can no longer prove
-  // the setState calls inside are the effect's own synchronization
-  // logic); a dependency-array bump keeps the fetch declared, and its
-  // setState calls scoped, entirely inside the effect itself.
+  const [pendingConfirmation, setPendingConfirmation] =
+    useState<PendingConfirmation | null>(null);
+  // Bumped after any mutation (send/regenerate/confirm/rename/delete) to
+  // re-trigger the list-loading effect below — see the Sprint 11 note
+  // in this same spot for why this pattern (not a `useCallback` reload
+  // function) is what satisfies the `react-hooks/set-state-in-effect`
+  // lint rule.
   const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
@@ -102,9 +120,40 @@ export default function ChatPage() {
     setMessages(conversation.messages);
   }
 
+  /** Shared by `handleSend` and `handleConfirmTool` — both ultimately
+   * receive an `AgentResponse` and need to do the same thing with it:
+   * surface an error, track a pending confirmation, or refresh the
+   * thread with the finished answer. */
+  async function applyAgentResponse(response: AgentResponse) {
+    if (response.conversationId && response.conversationId !== selectedId) {
+      setSelectedId(response.conversationId);
+    }
+
+    if (response.status === 'unavailable') {
+      setError(response.message);
+      if (response.conversationId) await refreshThread(response.conversationId);
+      setReloadToken((t) => t + 1);
+      return;
+    }
+
+    if (response.requiresConfirmation && response.decision.tool) {
+      setPendingConfirmation({
+        tool: response.decision.tool,
+        arguments: response.decision.arguments,
+      });
+      await refreshThread(response.conversationId);
+      setReloadToken((t) => t + 1);
+      return;
+    }
+
+    setPendingConfirmation(null);
+    await refreshThread(response.conversationId);
+    setReloadToken((t) => t + 1);
+  }
+
   async function handleSend() {
     const text = input.trim();
-    if (!text || isSending || !session) return;
+    if (!text || isSending || !session || pendingConfirmation) return;
     setInput('');
     setError(null);
 
@@ -119,27 +168,18 @@ export default function ChatPage() {
         content: text,
         sources: null,
         confidence: null,
+        toolResult: null,
         createdAt: new Date().toISOString(),
       },
     ]);
     setIsSending(true);
 
     try {
-      const response = await sendMessage(session.accessToken, {
+      const response = await agentDecide(session.accessToken, {
         conversationId: selectedId ?? undefined,
         message: text,
       });
-
-      if (response.status === 'unavailable') {
-        setError(response.message);
-      }
-      if (response.conversationId) {
-        if (response.conversationId !== selectedId) {
-          setSelectedId(response.conversationId);
-        }
-        await refreshThread(response.conversationId);
-      }
-      setReloadToken((t) => t + 1);
+      await applyAgentResponse(response);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Something went wrong.');
     } finally {
@@ -147,7 +187,38 @@ export default function ChatPage() {
     }
   }
 
+  async function handleConfirmTool() {
+    if (!pendingConfirmation || !selectedId || !session || isConfirming) return;
+    setError(null);
+    setIsConfirming(true);
+    try {
+      const response = await agentConfirm(session.accessToken, {
+        conversationId: selectedId,
+        tool: pendingConfirmation.tool,
+        arguments: pendingConfirmation.arguments,
+      });
+      await applyAgentResponse(response);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Something went wrong.');
+    } finally {
+      setIsConfirming(false);
+    }
+  }
+
+  function handleCancelTool() {
+    setPendingConfirmation(null);
+    setError(null);
+  }
+
   async function handleRetry() {
+    // A pending tool confirmation has its own retry surface (the
+    // ToolCard's Confirm button) — the generic error banner's Retry
+    // means "regenerate the last answer," which only applies once
+    // nothing is awaiting confirmation.
+    if (pendingConfirmation) {
+      await handleConfirmTool();
+      return;
+    }
     if (!selectedId || !session || isSending) return;
     setError(null);
     setIsSending(true);
@@ -172,6 +243,7 @@ export default function ChatPage() {
     setSelectedId(null);
     setMessages([]);
     setError(null);
+    setPendingConfirmation(null);
   }
 
   async function handleRename(id: string, title: string) {
@@ -216,6 +288,10 @@ export default function ChatPage() {
           onInputChange={setInput}
           onSend={() => void handleSend()}
           onRetry={() => void handleRetry()}
+          pendingConfirmation={pendingConfirmation}
+          isConfirming={isConfirming}
+          onConfirmTool={() => void handleConfirmTool()}
+          onCancelTool={handleCancelTool}
         />
       </div>
     </AppShell>

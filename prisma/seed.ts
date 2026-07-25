@@ -26,10 +26,24 @@ const ROLES = [
 ] as const;
 
 // A minimal Permission set — enough to prove the Role <-> Permission
-// many-to-many relationship end to end. No route enforces any of these
-// yet (PermissionsGuard is foundation-only in Sprint 1); this is schema
-// groundwork for the CRM feature modules that will declare real
-// requirements against it.
+// many-to-many relationship end to end. No route enforced any of these
+// directly (PermissionsGuard was foundation-only through Sprint 11); the
+// CRM-resource keys below (`contact:read`, `deal:write`, etc.) were laid
+// down as schema groundwork back in Sprint 6 for exactly this moment —
+// see apps/api/src/ai/interfaces/tool-definition.interface.ts's
+// `requiredPermission` doc comment — and are exercised for the first
+// time by Sprint 12's Tool Executor, which checks a caller's resolved
+// Permission set against a tool's `requiredPermission` before ever
+// calling a Service. See README.md "AI Agent (Tool Calling)
+// §Permissions" for why every seeded Role is granted all of them by
+// default: no direct REST endpoint in this app enforces per-resource
+// permissions today (Contacts/Companies/Deals/Activities/Pipelines are
+// all reachable by any Organization member, gated only by tenant
+// scoping), so the agent's tool-calling path deliberately starts with
+// the SAME effective access a member already has through the UI —
+// granting it here proves the enforcement mechanism is real and live
+// (verifiable by revoking a permission from a Role and re-testing) without
+// silently making the agent more restrictive than direct REST access.
 const PERMISSIONS = [
   { key: 'organization:manage', description: 'Update organization settings.' },
   { key: 'organization:delete', description: 'Delete the organization.' },
@@ -41,7 +55,30 @@ const PERMISSIONS = [
     key: 'members:remove',
     description: 'Remove members from the organization.',
   },
+  { key: 'contact:read', description: 'Read Contacts.' },
+  { key: 'contact:write', description: 'Create or update Contacts.' },
+  { key: 'company:read', description: 'Read Companies.' },
+  { key: 'company:write', description: 'Create or update Companies.' },
+  { key: 'deal:read', description: 'Read Deals.' },
+  { key: 'deal:write', description: 'Create or update Deals.' },
+  { key: 'activity:read', description: 'Read Activities.' },
+  { key: 'activity:write', description: 'Create Activities.' },
+  { key: 'pipeline:read', description: 'Read Pipelines and Stages.' },
+  { key: 'crm:search', description: 'Full-text search across CRM records.' },
 ] as const;
+
+const CRM_PERMISSIONS = [
+  'contact:read',
+  'contact:write',
+  'company:read',
+  'company:write',
+  'deal:read',
+  'deal:write',
+  'activity:read',
+  'activity:write',
+  'pipeline:read',
+  'crm:search',
+];
 
 const ROLE_PERMISSIONS: Record<(typeof ROLES)[number]['name'], string[]> = {
   OWNER: [
@@ -49,9 +86,19 @@ const ROLE_PERMISSIONS: Record<(typeof ROLES)[number]['name'], string[]> = {
     'organization:delete',
     'members:invite',
     'members:remove',
+    ...CRM_PERMISSIONS,
   ],
-  ADMIN: ['organization:manage', 'members:invite', 'members:remove'],
-  MEMBER: [],
+  ADMIN: [
+    'organization:manage',
+    'members:invite',
+    'members:remove',
+    ...CRM_PERMISSIONS,
+  ],
+  // Every seeded Role — including MEMBER, which previously had none —
+  // gets full CRM read/write access, matching every Contacts/Companies/
+  // Deals/Activities/Pipelines Controller's actual current behavior (no
+  // route restricts by Role today). See the PERMISSIONS comment above.
+  MEMBER: [...CRM_PERMISSIONS],
 };
 
 async function main() {

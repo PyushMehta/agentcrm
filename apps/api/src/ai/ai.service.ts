@@ -20,6 +20,10 @@ import {
   parseAiChatContent,
   type ParsedAiChatAnswer,
 } from './utils/parse-ai-chat.util';
+import {
+  parseAiToolDecisionContent,
+  type ParsedAiToolDecision,
+} from './utils/parse-ai-tool-decision.util';
 import { AI_LAYER_VERSION } from './ai.constants';
 import { AiHealthResponseDto } from './dto/ai-health-response.dto';
 
@@ -209,6 +213,79 @@ export class AiService {
       variables,
       context,
       'chat answer',
+      parseAiChatContent,
+      'AI assistant unavailable.',
+    );
+  }
+
+  /**
+   * `{tool, arguments, confidence}` shape (Sprint 12 — AI Agent / Tool
+   * Calling) — the one step in the whole tool-calling flow allowed to
+   * ask the model "should a tool be called here." Deliberately the most
+   * permissive `generate*` method in terms of what counts as a *valid*
+   * result: `tool: null` (see `ParsedAiToolDecision`) is not a failure,
+   * it's the model saying "no tool needed" — only a genuine provider/
+   * network failure or unparseable-as-JSON response reaches this
+   * method's own `status: 'unavailable'` branch. `AgentService` never
+   * calls a Provider or the ModelRouter directly to make this decision —
+   * same invariant every AI-touching business service in this codebase
+   * holds.
+   */
+  generateToolDecision(
+    templateId: string,
+    variables: Record<string, string>,
+    context: AiGenerationContext,
+  ): Promise<
+    | ({
+        status: 'ok';
+        generatedAt: string;
+        model: string;
+      } & ParsedAiToolDecision)
+    | { status: 'unavailable'; message: string }
+  > {
+    return this.generateStructured(
+      templateId,
+      variables,
+      context,
+      'tool decision',
+      parseAiToolDecisionContent,
+      'AI assistant unavailable.',
+    );
+  }
+
+  /**
+   * `{answer, confidence}` shape (Sprint 12) — turns a tool's execution
+   * result into a natural-language reply. Structurally identical to
+   * `generateChatAnswer`, so it reuses that method's exact parser
+   * (`parseAiChatContent`) rather than a new one — only `tool-decision`
+   * needed a bespoke parser this sprint (see
+   * `parse-ai-tool-decision.util.ts`). Kept as its own method, not an
+   * alias for `generateChatAnswer`, because it's backed by its own
+   * prompt template (`tool-response`, with `toolName`/`toolArguments`/
+   * `toolResult` variables `chat-answer` has no use for) and because
+   * "answer grounded in a tool result" and "answer grounded in retrieved
+   * document chunks" are distinct intents that happen to share a
+   * response shape today — collapsing them into one method would make a
+   * future divergence (e.g. a stricter no-embellishment instruction for
+   * tool results) a breaking change for both call sites instead of one.
+   */
+  generateToolResponse(
+    templateId: string,
+    variables: Record<string, string>,
+    context: AiGenerationContext,
+  ): Promise<
+    | ({
+        status: 'ok';
+        generatedAt: string;
+        model: string;
+      } & ParsedAiChatAnswer)
+    | { status: 'unavailable'; message: string }
+  > {
+    return this.generateStructured(
+      templateId,
+      variables,
+      context,
+      'tool response',
       parseAiChatContent,
       'AI assistant unavailable.',
     );

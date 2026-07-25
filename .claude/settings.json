@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//tmp/**)",
+      "Bash(time curl -s -X POST http://localhost:4000/agent/decide -H 'Authorization: Bearer __CMDSUB_OUTPUT__' -H 'Content-Type: application/json' -d '{\"message\":\"Find the contact named Grace\"}')",
+      "Bash(tee /tmp/agent1.json)",
+      "Bash(python3 -m json.tool)",
+      "Bash(curl -s 'http://localhost:4000/contacts?search=Grace&limit=5' -H 'Authorization: Bearer __CMDSUB_OUTPUT__')",
+      "Bash(python3 -c ' *)",
+      "Bash(curl -s http://localhost:4000/contacts?limit=5 -H 'Authorization: Bearer __CMDSUB_OUTPUT__')",
+      "Bash(time curl -s -X POST http://localhost:4000/agent/decide -H 'Authorization: Bearer __CMDSUB_OUTPUT__' -H 'Content-Type: application/json' -d '{\"message\":\"Find the contact Katherine Johnson\"}')",
+      "Bash(curl -s 'http://localhost:4000/contacts?search=Katherine%20Johnson&limit=5' -H 'Authorization: Bearer __CMDSUB_OUTPUT__')",
+      "Bash(python3 -c \"import sys,json; print\\('total:', json.load\\(sys.stdin\\)['meta']['total']\\)\")",
+      "Bash(time curl -s -X POST http://localhost:4000/agent/decide -H 'Authorization: Bearer __CMDSUB_OUTPUT__' -H 'Content-Type: application/json' -d '{\"message\":\"Look up the contact Katherine\"}')",
+      "Bash(time curl -s -X POST http://localhost:4000/agent/decide -H 'Authorization: Bearer __CMDSUB_OUTPUT__' -H 'Content-Type: application/json' -d '{\"message\":\"Create a note activity titled Follow up with Katherine Johnson about the contract, with content: check in next week\"}')",
+      "Bash(tee /tmp/agent-write.json)",
+      "Bash(curl -s 'http://localhost:4000/activities?search=Follow%20up%20with%20Katherine&limit=5' -H 'Authorization: Bearer __CMDSUB_OUTPUT__')",
+      "Bash(export PGPASSWORD=agentcrm)",
+      "Bash(psql -h localhost -U agentcrm -d agentcrm -c ' *)",
+      "Bash(curl -s -w '\\\\nHTTP_STATUS:%{http_code}\\\\n' -X POST http://localhost:4000/agent/confirm -H 'Authorization: Bearer __CMDSUB_OUTPUT__' -H 'Content-Type: application/json' -d '{\"conversationId\":\"b16e909c-7e8b-4bc5-bc36-699035341980\",\"tool\":\"create_activity\",\"arguments\":{\"type\":\"NOTE\",\"title\":\"Should be denied\"}}')",
+      "Bash(curl -s -X POST http://localhost:4000/agent/confirm -H 'Authorization: Bearer __TRACKED_VAR__' -H 'Content-Type: application/json' -d '{\"conversationId\":\"b16e909c-7e8b-4bc5-bc36-699035341980\",\"tool\":\"create_activity\",\"arguments\":{\"type\":\"NOTE\",\"title\":\"Permission restored test\"}}' -w '\\\\nHTTP_STATUS:%{http_code}\\\\n' -o /dev/null)"
+    ]
+  }
+}

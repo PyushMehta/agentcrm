@@ -2,21 +2,26 @@ import type {
   ConversationMessage as ConversationMessageShape,
   ChatSource,
   RagConfidenceLevel,
+  ToolExecutionResult,
 } from '@agentcrm/types';
 import type { ConversationMessage } from '@prisma/client';
 
 interface StoredMessageMetadata {
   sources?: ChatSource[];
   confidence?: RagConfidenceLevel;
+  // Sprint 12 addition — populated by AgentService for a message that
+  // followed a tool execution. See ConversationMessageShape's doc
+  // comment in packages/types/src/chat.ts.
+  toolResult?: ToolExecutionResult;
 }
 
 /**
  * Shapes a ConversationMessage for the wire. `metadata` (an untyped
- * `Json?` column) is read back into the typed `sources`/`confidence`
- * top-level fields the frontend actually renders — see the Prisma
- * schema's ConversationMessage comment for why sources/confidence live
- * inside `metadata` rather than as dedicated columns (an ASSISTANT-only
- * concern, USER/SYSTEM rows never populate it).
+ * `Json?` column) is read back into the typed `sources`/`confidence`/
+ * `toolResult` top-level fields the frontend actually renders — see the
+ * Prisma schema's ConversationMessage comment for why these live inside
+ * `metadata` rather than as dedicated columns (all ASSISTANT-only
+ * concerns, USER/SYSTEM rows never populate any of them).
  */
 export class ConversationMessageResponseDto implements ConversationMessageShape {
   id!: string;
@@ -24,6 +29,7 @@ export class ConversationMessageResponseDto implements ConversationMessageShape 
   content!: string;
   sources!: ChatSource[] | null;
   confidence!: RagConfidenceLevel | null;
+  toolResult!: ToolExecutionResult | null;
   createdAt!: string;
 
   static fromEntity(
@@ -36,6 +42,7 @@ export class ConversationMessageResponseDto implements ConversationMessageShape 
     dto.content = message.content;
     dto.sources = metadata?.sources ?? null;
     dto.confidence = metadata?.confidence ?? null;
+    dto.toolResult = metadata?.toolResult ?? null;
     dto.createdAt = message.createdAt.toISOString();
     return dto;
   }

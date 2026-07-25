@@ -2,25 +2,30 @@
 
 An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 
-> **Status:** Sprint 11 — AI Chat Assistant. Multi-tenant auth (Sprint 1),
-> Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3), Activities &
-> Timeline (Sprint 4), a full sales pipeline with Kanban board (Sprint
-> 5), the AI provider/prompt/tool architecture (Sprint 6), structured AI
-> Summaries (Sprint 7), AI-assisted sales recommendations (Sprint 8), a
-> real, persistent RAG knowledge base (Sprint 9), automation Workflows
-> (Sprint 10), and now the first **conversational** interface: a
-> multi-turn chat that answers CRM questions grounded in the knowledge
-> base, remembers the last 10 messages of a conversation, cites its
-> sources, and persists every conversation as a real, reloadable record.
-> **This is explicitly not an agent** — no planning loop, no tool
-> calling, no autonomous action, no LangGraph; one retrieval call, one
-> grounded generation, one persisted reply, every turn, reusing
-> `RetrievalService`/`AiService` exactly as Sprint 9's one-shot RAG query
-> already does. **Still no agents, tool execution, background jobs,
-> WebSockets, or real streaming** — see
-> [AI Chat Assistant](#ai-chat-assistant) below and [`docs/`](docs/) for
-> product and architecture documentation, starting with
-> [`docs/01_PRD.md`](docs/01_PRD.md).
+> **Status:** Sprint 12 — AI Agent (Tool Calling). Multi-tenant auth
+> (Sprint 1), Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3),
+> Activities & Timeline (Sprint 4), a full sales pipeline with Kanban
+> board (Sprint 5), the AI provider/prompt/tool architecture (Sprint 6),
+> structured AI Summaries (Sprint 7), AI-assisted sales recommendations
+> (Sprint 8), a real, persistent RAG knowledge base (Sprint 9),
+> automation Workflows (Sprint 10), a multi-turn AI Chat Assistant
+> (Sprint 11), and now the first sprint where the AI can act, not just
+> answer: the chat assistant may decide to call **one** registered CRM
+> tool per message — look something up (executes immediately) or change
+> data (create/update a Deal, log an Activity — always held for explicit
+> human confirmation first, never automatic). Every tool call is
+> permission-checked, argument-validated, and Organization-scoped before
+> it ever reaches a real Service, and the AI is never trusted for its
+> own citations or its own confirmation — same "never trust the model"
+> discipline every AI feature in this app has followed since Sprint 9.
+> **This is explicitly not autonomous execution** — no planning loop, no
+> LangGraph, no ReAct, no multi-step tool chains, no memory beyond one
+> decision, no background execution; one message, at most one tool call,
+> always synchronous inside the request. **Still no agent memory,
+> multi-tool planning, background jobs, WebSockets, or real streaming**
+> — see [AI Agent (Tool Calling)](#ai-agent-tool-calling) below and
+> [`docs/`](docs/) for product and architecture documentation, starting
+> with [`docs/01_PRD.md`](docs/01_PRD.md).
 
 ## Stack
 
@@ -2190,23 +2195,325 @@ client-side incremental Markdown rendering of a plain-text stream with
 data is available. Not built here — flagged as the concrete next design
 decision, not hand-waved.
 
-### Future agents
+### Future agents — built, Sprint 12
 
-The scope boundary section above is deliberate, not an oversight: this
-sprint is "answer questions," not "take actions." The documented,
-additive upgrade path to an agent is: (1) give `chat-answer`'s prompt
-template access to the existing `ai/tools/` registry (declared, never
-wired to a Provider call since Sprint 6), (2) have `ChatService` execute
-any tool call the model requests through the _same_ Service layer a
-human-triggered request already uses (`ActivitiesService.create`,
-`DealsService.update`, etc. — never a new, parallel write path), and (3)
-persist a `Tool Executions`-shaped record per call for auditability
-(docs/02_DATABASE.md's "AI & Agent Layer" already names this entity).
-None of that exists yet, and nothing in this sprint's schema, service
-boundaries, or prompt design would need to be redesigned to add it later
-— it would be additive, the same "the architecture accommodates future
-needs without a retrofit" posture Sprint 9's RAG layer and Sprint 10's
-Workflow schema both already demonstrate.
+The scope boundary section above described the additive upgrade path
+this sprint deliberately stopped short of. **Sprint 12 built exactly
+that path** — see [AI Agent (Tool Calling)](#ai-agent-tool-calling)
+below: `ChatService`'s no-tool fallback is now one branch of a larger
+decision (`AgentService`), tool calls execute through the exact same
+Service layer a human-triggered request already uses, and every call is
+permission-checked before it runs. What Sprint 12 still deliberately
+does **not** add — multi-tool planning, autonomous execution, agent
+memory, LangGraph/ReAct — is documented in that section's own "Future
+multi-tool planning" note, following the same "extend the boundary
+explicitly, sprint by sprint" discipline this note itself modeled.
+
+## AI Agent (Tool Calling)
+
+Sprint 12. Every sprint before this one is read-only from the AI's
+perspective — Sprint 11's chat retrieves and answers, but can't change
+anything. This sprint gives the AI exactly one new capability: **decide
+whether ONE registered tool would help with the user's message, and —
+for tools that only read data — run it immediately; for tools that
+write data, propose it and wait for a human to explicitly confirm.**
+This is tool **calling**, not an agent: there is no planning loop, no
+multi-step tool chains, no memory beyond a single decision, and nothing
+runs in the background.
+
+### Scope boundary — what this explicitly is not
+
+No autonomous retries, no recursive planning, no calling more than one
+tool per message, no LangGraph, no ReAct loop, no agent memory across
+messages beyond what Sprint 11's Conversation history already provides,
+no background workers, no calls to any external API. A tool call either
+completes within the same request that proposed it (read tools) or
+within the very next request the human explicitly makes (write tools,
+via `POST /agent/confirm`) — never asynchronously, never unattended.
+
+### Agent architecture
+
+```
+User message
+   │
+   ▼
+ChatController-style thin AgentController → AgentService.decide()
+   │
+   ├─▶ ToolDispatcherService.decide(message)
+   │      ──▶ AiService.generateToolDecision('tool-decision', {tools, query}, ...)
+   │      ──▶ PromptRegistry → PromptBuilder → ModelRouter → LocalModelProvider
+   │      ──▶ parseAiToolDecisionContent → {tool, arguments, confidence}
+   │
+   │   tool is null, or names an unregistered tool
+   │      ──▶ AgentService delegates straight to ChatService.sendMessage
+   │           (Sprint 11's exact RAG-chat pipeline — "Invalid tool → AI
+   │           replies normally")
+   │
+   ├─▶ ToolRegistryService.get(tool)            ← Sprint 6, reused as-is
+   ├─▶ ToolValidationService.validate(tool, arguments, user)
+   │      permission check (user.permissions vs tool.requiredPermission)
+   │      argument shape check (type/required/enum/id-format)
+   │      throws 403/400 — never a 500 — on failure
+   │
+   ├── tool.category === 'read'  ──▶ execute now (see below)
+   └── tool.category === 'write' ──▶ return {requiresConfirmation: true}
+                                       and STOP — nothing executes yet
+```
+
+Execution (shared by an immediate read-tool run and a confirmed
+write-tool run):
+
+```
+ToolExecutorService.execute(tool, args, organizationId, userId)
+   │  dispatch table — one call into an existing business Service
+   ├─▶ ContactsService / CompaniesService / DealsService /
+   │   ActivitiesService / PipelinesService — the SAME methods a
+   │   human-triggered REST request would call
+   ▼
+ToolExecutionResult {success, data?, error?}   ← never throws past here
+   │
+   ▼
+AiService.generateToolResponse('tool-response', {query, toolName,
+   toolArguments, toolResult}, ...)
+   ──▶ PromptRegistry → PromptBuilder → ModelRouter → LocalModelProvider
+   ──▶ parseAiChatContent (reused from Sprint 11) → {answer, confidence}
+   │
+   ▼
+Saved as an ASSISTANT ConversationMessage (metadata carries `toolResult`)
+   │
+   ▼
+AgentResponse{status:'ok', result: {answer, toolResult, ...}}
+```
+
+### Tool-calling flow
+
+`POST /agent/decide` is the single entry point a chat message goes
+through. Three outcomes, all returned as one `AgentResponse` shape:
+
+1. **No tool applies** (including an invalid/hallucinated tool name) —
+   `AgentService` calls `ChatService.sendMessage` directly, so a plain
+   question behaves _identically_ to Sprint 11, same latency, same
+   grounding, same citations. This is not a fallback bolted on after
+   the fact — it's the literal first branch checked.
+2. **A READ tool applies** — validated, executed immediately (no
+   confirmation — reading data has no side effect worth gating), and a
+   finished, natural-language answer comes back in the same request.
+3. **A WRITE tool applies** — validated but **not executed**. The
+   response carries `requiresConfirmation: true` plus the exact
+   `tool`/`arguments` the frontend should show the user. Nothing is
+   persisted as an assistant reply yet, since nothing has happened.
+
+`POST /agent/confirm` is the only path that can execute a write tool. It
+takes the frontend's echoed `tool`/`arguments` and **re-validates both
+from scratch** — permission and argument shape are checked exactly as
+if this were the first time either had been seen, never trusting that
+"the user clicked confirm" alone makes previously-validated arguments
+still valid (a stale or tampered request body is exactly what this
+guards against).
+
+### Why the user message is always saved (again)
+
+Same rule Sprint 11 established for chat, extended here: when a tool is
+involved, `AgentService` — not `ChatService` — owns creating/loading the
+Conversation and saving the user's message, since `ChatService.sendMessage`
+is never called on the tool-decision branches (calling it would save the
+message a second time). This is why `AgentModule` needs `ChatModule`'s
+exported `ConversationsService`/repositories directly, not just
+`ChatService`.
+
+### Tool registry
+
+Reused from Sprint 6 (`apps/api/src/ai/tools/`), extended with exactly
+one new tool this sprint — `get_pipeline` (the sprint brief's sixth READ
+tool; the other five, plus all three WRITE tools, were already
+scaffolded). `ToolRegistryService` itself, `ToolDefinition`'s shape, and
+every existing tool definition are untouched — Sprint 12 is the first
+code that actually **executes** what Sprint 6 only ever declared.
+`GET /agent/tools` exposes the same registry a future Developer Mode
+Tool Registry UI would read (per Sprint 6's own design intent) — there
+is exactly one list, never a UI-side copy that can drift.
+
+| Tool                                                                                          | Category | Calls                                                                                                                     |
+| --------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `find_contact`, `find_company`, `find_deals`, `find_activities`, `search_crm`, `get_pipeline` | read     | `ContactsService`/`CompaniesService`/`DealsService`/`ActivitiesService`/`PipelinesService`'s existing `findAll`/`findOne` |
+| `create_activity`, `create_deal`, `update_deal`                                               | write    | `ActivitiesService.create`, `DealsService.create`, `DealsService.move`/`update`                                           |
+
+### Tool executor
+
+`ToolExecutorService` is a dispatch table, not business logic — every
+branch is a one- or two-line call into an existing Service, the exact
+same method a human-triggered REST request already calls. If a tool
+name reaches its `default` branch, that's a registry/executor drift bug
+(a tool was declared but never wired to an execution), not a runtime
+condition to handle gracefully. Every call is wrapped in one shared
+try/catch (`execute()`), so a Service throwing for a legitimate business
+reason (a foreign `pipelineId`, a duplicate name) becomes
+`{success: false, error}` — never an unhandled 500 — and gets explained
+to the user in plain language by `generateToolResponse` instead of
+crashing the request. Verified live: confirming `create_deal` with a
+well-formed but nonexistent `pipelineId` returned `HTTP 201` with a
+natural-language explanation of exactly what went wrong.
+
+### Permission enforcement
+
+`ToolValidationService` checks the caller's **live** Permission set
+(`AuthenticatedUser.permissions`, resolved fresh from their Role on
+every request — see `JwtStrategy`) against the tool's declared
+`requiredPermission`, before anything else. The AI agent has no
+standing authority of its own — it can only do what the user it's
+acting on behalf of could already do directly, the same posture
+docs/04_ARCHITECTURE.md §7 describes for tool calling in general.
+
+**A real, load-bearing gap this sprint had to close first:** the CRM
+resource permission keys every tool definition already referenced since
+Sprint 6 (`contact:read`, `deal:write`, etc.) had never actually been
+seeded — the Permission table held only four org-management keys, and
+`MEMBER` held none of them at all. Enforcing tool permissions against
+that seed data as-is would have denied every tool call for every user.
+This sprint extends `prisma/seed.ts` with the ten CRM resource keys and
+grants all of them to every seeded Role (`OWNER`/`ADMIN`/`MEMBER`) —
+matching the fact that no direct REST endpoint in this app restricts
+Contacts/Companies/Deals/Activities/Pipelines by Role today, so the
+agent's tool-calling path starts with the _same_ effective access a
+member already has through the UI, not a more restrictive one. The
+enforcement itself is fully real and independently revocable — verified
+live by deleting `activity:write` from `OWNER`'s granted permissions,
+confirming `POST /agent/confirm` on `create_activity` returned a clean
+`403 Forbidden`, then restoring the grant and confirming it worked
+again.
+
+**Deliberately not re-checked here:** entity existence and Organization
+ownership (does this `dealId` actually belong to this Organization).
+That's already enforced by the exact Service methods `ToolExecutorService`
+calls — re-implementing it in the validation layer would be exactly the
+duplicated CRM logic the brief's "Business Services MUST remain the only
+place where CRM logic exists" rules out. A tool call referencing a
+foreign/nonexistent entity still fails safely, as a caught exception
+`ToolExecutorService` turns into a graceful explanation — never a
+successful cross-tenant write.
+
+### API
+
+| Endpoint              | Does                                                                                                                                          |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /agent/decide`  | `{conversationId?, message}` → falls through to normal chat, executes a read tool immediately, or returns a write tool awaiting confirmation. |
+| `POST /agent/confirm` | `{conversationId, tool, arguments}` → re-validates and executes a previously-proposed write tool.                                             |
+| `GET /agent/tools`    | Lists every registered tool (name, description, category, parameters, required permission).                                                   |
+
+All three: valid access token required, Organization **and** User-scoped
+(reusing `ConversationsService.assertOwned`), rate-limited (own
+`ThrottlerModule.forRoot` — `decide` and `confirm` both trigger real AI
+calls).
+
+### Frontend
+
+`/chat` (Sprint 11) is extended, not replaced: sending a message now
+calls `POST /agent/decide` instead of `POST /chat` directly — a strict
+superset of the old behavior, since the backend's own first branch is
+"delegate to the exact old pipeline." The only new UI surface is a
+`ToolCard` (`components/chat/tool-card.tsx`): shown when a response
+carries `requiresConfirmation: true`, rendering the humanized tool name,
+every argument as a `key: value` row, and Confirm/Cancel buttons. The
+message input is disabled while a confirmation is pending — one thing
+awaiting a decision at a time. Cancel is purely local (no backend call —
+nothing was ever executed, so there's nothing to undo); Confirm calls
+`POST /agent/confirm` and, on success, clears the card and refreshes the
+thread exactly like every other mutation on this page. A completed tool
+exchange (read or confirmed write) shows a small "Tool ran
+successfully"/"Tool failed" indicator on its message bubble, sourced
+from the same `toolResult` Sprint 11's `ConversationMessage` shape was
+extended to carry — so reloading a past conversation re-renders its
+tool outcome without re-running anything.
+
+### Error handling
+
+Matches the sprint's own rules exactly:
+
+- **Invalid tool** (null, or a name not in the registry) → `AgentService`
+  falls through to `ChatService.sendMessage` — the AI just answers
+  normally, no error surfaced at all.
+- **Permission denied** → `403 Forbidden`, a structured, client-actionable
+  error — verified live (see "Permission enforcement" above).
+- **Validation failure** (missing required argument, wrong enum value,
+  malformed id) → `400 Bad Request` — verified live for all three cases.
+- **Tool failure** (the Service call itself throws) → never a `500`;
+  `ToolExecutorService` catches it, and `generateToolResponse` explains
+  it in plain language as a normal, successful HTTP response.
+
+### Security
+
+- Every tool call is permission-checked, argument-validated, and
+  (transitively, via the Service it calls) Organization-scoped before
+  anything executes — see "Permission enforcement" above.
+- `organizationId` and the caller's `permissions` always come from
+  `@CurrentUser()` (the verified access token) — never the client, never
+  trusted from a request body.
+- The model is never trusted for its own citations (Sprint 9's rule,
+  unchanged) **or its own confirmation** — `POST /agent/confirm`
+  re-validates a write tool's arguments as if seeing them for the first
+  time, even though the frontend only ever echoes back exactly what
+  `decide` displayed.
+- Cross-tenant and cross-user isolation verified live: a second
+  Organization's user received a `404` attempting to confirm against the
+  first Organization's conversation.
+
+### Performance
+
+- Tool decisions carry no conversation history (unlike Sprint 11's chat
+  answers) — a smaller, faster prompt, at the documented cost described
+  in "Future multi-tool planning" below.
+- A read tool's total latency is one tool-decision call plus one
+  tool-response call — two local-model generations, not three or more;
+  there is no intermediate "confirm you want to read this" round trip,
+  since reads have no side effect worth gating.
+- A write tool's cost is split across two requests (`decide` then
+  `confirm`), each a single generation — the human's confirmation click
+  is the only added latency, not additional model calls.
+
+### AI-readiness explanation
+
+This sprint is the first place the AI Service → Model Router → Provider
+chain terminates in a real CRM write, not just a persisted message.
+Everything built here — the Tool Registry (Sprint 6), permission-aware
+execution, and the confirm-before-write gate — is exactly the
+infrastructure docs/04_ARCHITECTURE.md §7 describes as necessary before
+"let the AI take actions" can be trusted. The next natural extension
+(explicitly out of scope here) is multiple tools per turn; nothing about
+this sprint's schema, service boundaries, or validation layer would need
+to change to add it — see "Future multi-tool planning" below.
+
+### Future multi-tool planning
+
+This sprint calls **at most one** tool per message, decided in a single,
+history-free prompt. The natural extension — letting the model call a
+tool, see its result, and decide whether a _second_ tool would help
+before answering — is a real planning loop (closer to ReAct), which the
+brief explicitly rules out. The additive path there: `ToolDispatcherService.decide`
+would need to accept prior tool results as additional context (not just
+the raw message), and `AgentService` would need a bounded loop (with a
+hard iteration cap — never unbounded) instead of its current single
+dispatch → validate → execute → respond sequence. `ToolExecutorService`
+and `ToolValidationService` would not need to change at all — they
+already execute and validate one tool call at a time, which is the exact
+unit a planning loop would still call repeatedly.
+
+### Future LangGraph integration
+
+Nothing here is architecturally incompatible with LangGraph — the
+opposite: `AiService`/`ModelRouterService`/`LocalModelProvider` are
+already the one seam every model call passes through
+(docs/04_ARCHITECTURE.md §6's "Orchestration frameworks like LangGraph
+are invoked _inside_ this boundary, not wired directly into the
+Business Layer"). Introducing LangGraph would mean replacing
+`ToolDispatcherService`'s direct `AiService.generateToolDecision` call
+with a LangGraph-orchestrated graph run that still, at its leaves, calls
+`AiService` and `ToolExecutorService` exactly as today — the Business
+Layer, the Tool Registry, and the permission/validation boundary would
+all stay exactly where they are. Not built here, on purpose: a fixed,
+one-tool decision is simpler to reason about, test, and secure than a
+graph runtime, and the sprint brief is explicit that this sprint proves
+tool calling works before reaching for an orchestration framework to
+manage many of them.
 
 ## Frontend pages
 
@@ -2241,7 +2548,7 @@ All under `apps/web/app/`, all requiring a logged-in session except
 | `/automation`           | Workflow List — Test/Edit/Enable-Disable/Delete per row, condition/event/action-count badges, manual test results rendered inline (Sprint 10).                                                                                                        |
 | `/automation/new`       | Create workflow form — the sprint's "simple visual builder" (Event → Condition → Actions), via `WorkflowForm`.                                                                                                                                        |
 | `/automation/[id]/edit` | Edit form, pre-filled — same `WorkflowForm`, full-state resubmission on save.                                                                                                                                                                         |
-| `/chat`                 | AI Chat Assistant — conversation sidebar (new/rename/delete) + message thread (markdown, source cards, copy, retry, auto-scroll) (Sprint 11).                                                                                                         |
+| `/chat`                 | AI Chat Assistant — conversation sidebar (new/rename/delete) + message thread (markdown, source cards, copy, retry, auto-scroll) (Sprint 11); extended with a tool-call confirmation card and tool-result indicators (Sprint 12).                     |
 
 `/contacts/[id]`, `/companies/[id]`, and (Sprint 5) `/deals/[id]` each
 embed a **Timeline section**
@@ -2457,7 +2764,7 @@ agentcrm/
 │   │   │                   pipelines/ (+ new, [id]), settings/ (AI Status — Sprint 6),
 │   │   │                   knowledge-base/ (+ [id] — Sprint 9),
 │   │   │                   automation/ (+ new, [id]/edit — Sprint 10),
-│   │   │                   chat/ (Sprint 11)
+│   │   │                   chat/ (Sprint 11, extended Sprint 12)
 │   │   ├── components/    app-shell.tsx, data-table.tsx, pagination-controls.tsx,
 │   │   │                    contacts/contact-form.tsx, companies/company-form.tsx,
 │   │   │                    activities/ (activity-card, activity-form, activity-icon,
@@ -2471,7 +2778,8 @@ agentcrm/
 │   │   │                      email-draft-content.tsx — Sprint 8),
 │   │   │                    rag/ (ai-rag-panel.tsx — Sprint 9),
 │   │   │                    automation/ (workflow-form.tsx — Sprint 10),
-│   │   │                    chat/ (conversation-sidebar.tsx, chat-thread.tsx — Sprint 11),
+│   │   │                    chat/ (conversation-sidebar.tsx, chat-thread.tsx — Sprint 11;
+│   │   │                      tool-card.tsx — Sprint 12),
 │   │   │                    ui/ (+ switch.tsx — Sprint 10)
 │   │   └── lib/            api-client.ts, auth-context.tsx, format.ts (relative-time/
 │   │                         date-grouping/currency-formatting helpers)
@@ -2499,11 +2807,16 @@ agentcrm/
 │           │                            parseAiEmailContent), prompts/ (registry +
 │           │                            builder + 12 templates, 10 structured-JSON;
 │           │                            deal-context-template.ts — shared block reused
-│           │                            by 4 Sprint 8 templates), tools/ (registry + 8
-│           │                            declarative definitions, still unexecuted),
+│           │                            by 4 Sprint 8 templates; chat-answer/tool-decision/
+│           │                            tool-response — Sprints 11-12), tools/ (registry
+│           │                            + 9 declarative definitions — 8 from Sprint 6,
+│           │                            get_pipeline added Sprint 12 — executed for the
+│           │                            first time by apps/api/src/agent/, Sprint 12),
 │           │                            interfaces/, dto/, GET /ai/health,
 │           │                            AiService.generateSummary/generateRecommendation/
-│           │                            generateEmailDraft (share one private
+│           │                            generateEmailDraft/generateRagAnswer/
+│           │                            generateChatAnswer/generateToolDecision/
+│           │                            generateToolResponse (share one private
 │           │                            generateStructured<T> helper)
 │           ├── ai-summary/              AI Summaries — Sprint 7. ContactSummaryService/
 │           │                            CompanySummaryService/DealSummaryService/
@@ -2547,6 +2860,16 @@ agentcrm/
 │           │                            formatting/ (generate-conversation-title,
 │           │                            format-conversation-history), ChatController
 │           │                            (6 routes, its own rate limiter)
+│           ├── agent/                   AI Agent / Tool Calling — Sprint 12.
+│           │                            agent.service.ts (decide/confirm — the
+│           │                            dispatch→validate→execute→respond pipeline),
+│           │                            tool-dispatcher.service.ts (asks AiService
+│           │                            which tool, if any), tool-validation.service.ts
+│           │                            (permission + argument-shape checks, never
+│           │                            entity/org checks — see README), tool-executor.service.ts
+│           │                            (dispatch table into existing business Services),
+│           │                            formatting/ (format-tools-for-prompt),
+│           │                            AgentController (3 routes, its own rate limiter)
 │           ├── prisma/            PrismaService/PrismaModule
 │           ├── health/             GET /health (public)
 │           └── config/              Environment validation (incl. AI_*/OLLAMA_BASE_URL)
@@ -2559,6 +2882,8 @@ agentcrm/
 │   │                       Document/DocumentSummary/AiRagAnswerResponse (Sprint 9),
 │   │                       Workflow/WorkflowAction/WorkflowExecutionResult (Sprint 10),
 │   │                       Conversation/ConversationMessage/ChatAnswerResponse (Sprint 11),
+│   │                       AgentResponse/ToolDecision/ToolExecutionResult/
+│   │                       AgentToolDefinition (Sprint 12),
 │   │                       pagination, etc.) — has a real build step; see note below
 │   └── ui/                Placeholder for a shared component library
 ├── prisma/
@@ -2570,7 +2895,8 @@ agentcrm/
 │   │                        Document, DocumentChunk, DocumentQueryLog,
 │   │                        Workflow, WorkflowAction,
 │   │                        Conversation, ConversationMessage
-│   ├── seed.ts               Seeds OWNER/ADMIN/MEMBER roles + base permissions
+│   ├── seed.ts               Seeds OWNER/ADMIN/MEMBER roles + permissions (org-management
+│   │                            + ten CRM resource keys granted to every role — Sprint 12)
 │   └── migrations/
 ├── docker/
 │   └── postgres/init/       Runs once against an empty Postgres data dir
@@ -2614,7 +2940,7 @@ Run from the repo root:
   files before every commit ([`.husky/pre-commit`](.husky/pre-commit)).
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
   install → lint → typecheck on every push and pull request against `main`.
-- No automated tests yet (explicitly out of scope through Sprint 11) — the
+- No automated tests yet (explicitly out of scope through Sprint 12) — the
   layered architecture (Controller → Service → Repository, everything
   injected) is structured so unit tests can mock each layer's
   dependencies when they're added.
