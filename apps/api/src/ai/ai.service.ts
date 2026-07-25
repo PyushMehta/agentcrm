@@ -1,0 +1,127 @@
+import { Injectable, Logger, NotImplementedException } from '@nestjs/common';
+import type { AiSummaryResponse } from '@agentcrm/types';
+import { AiConfigService } from './config/ai-config.service';
+import { ModelRouterService } from './model-router/model-router.service';
+import { PromptRegistryService } from './prompts/prompt-registry.service';
+import { PromptBuilderService } from './prompts/prompt-builder.service';
+import { AiProviderError } from './errors/ai-provider.error';
+import { parseAiSummaryContent } from './utils/parse-ai-summary.util';
+import { AI_LAYER_VERSION } from './ai.constants';
+import { AiHealthResponseDto } from './dto/ai-health-response.dto';
+
+/** Identifies the caller for logging only — never the data being summarized. See generateSummary. */
+export interface AiGenerationContext {
+  entityType: string;
+  entityId: string;
+}
+
+/**
+ * The only entry point any business module is allowed to call into the
+ * AI layer (docs/04_ARCHITECTURE.md §6) — never a Provider or the
+ * ModelRouter directly. It exposes intent-level operations, not a raw
+ * "send this prompt" primitive: `generateSummary` is the first such
+ * intent (Sprint 7, AI Summaries); still no generic `complete()` is
+ * exposed here, to keep provider-shaped primitives out of the Business
+ * Layer.
+ *
+ * `generateSummary` is also where "AI failures must never break the CRM"
+ * (docs/04_ARCHITECTURE.md §10) is enforced, centrally, once — every
+ * `AiSummaryModule` service calls this and gets back a well-formed
+ * `AiSummaryResponse` no matter what goes wrong inside the AI layer
+ * (provider unreachable, timeout, rate limit, malformed model output).
+ * Only a genuine programming mistake in the caller (an unknown
+ * `templateId`, a missing required prompt variable) is allowed to
+ * surface as an actual exception — those are bugs to fix, not runtime
+ * conditions to degrade gracefully around.
+ */
+@Injectable()
+export class AiService {
+  private readonly logger = new Logger(AiService.name);
+
+  constructor(
+    private readonly config: AiConfigService,
+    private readonly modelRouter: ModelRouterService,
+    private readonly promptRegistry: PromptRegistryService,
+    private readonly promptBuilder: PromptBuilderService,
+  ) {}
+
+  getHealth(): AiHealthResponseDto {
+    const provider = this.modelRouter.resolve();
+    const dto = new AiHealthResponseDto();
+    dto.provider = provider.name;
+    dto.model = this.config.model;
+    dto.streamingEnabled = this.config.streamingEnabled;
+    dto.version = AI_LAYER_VERSION;
+    dto.providerConfigured = provider.isConfigured();
+    return dto;
+  }
+
+  /**
+   * Renders `templateId` with `variables`, calls the active Provider, and
+   * validates/clamps the result into a structured summary. `variables`
+   * may contain customer data (contact names, deal notes, activity
+   * content) — this method never logs it; only `context` (entity type +
+   * id) and outcome/timing are logged, per the sprint's "never log
+   * prompts containing customer data" requirement.
+   */
+  async generateSummary(
+    templateId: string,
+    variables: Record<string, string>,
+    context: AiGenerationContext,
+  ): Promise<AiSummaryResponse> {
+    const startedAt = Date.now();
+    const template = this.promptRegistry.get(templateId); // unknown id = caller bug, let it throw (500)
+    const messages = this.promptBuilder.build(template, variables); // missing variable = caller bug, let it throw (500)
+
+    try {
+      const provider = this.modelRouter.resolve();
+      if (!provider.isConfigured()) {
+        throw new AiProviderError(
+          'not_configured',
+          `${provider.name} provider has no credential/endpoint configured.`,
+        );
+      }
+
+      const completion = await provider.complete({
+        messages,
+        model: this.config.model,
+        temperature: this.config.temperature,
+        maxTokens: this.config.maxTokens,
+        responseFormat: template.responseFormat,
+      });
+
+      const parsed = parseAiSummaryContent(completion.content);
+
+      this.logger.log(
+        `summary ok template=${templateId} entity=${context.entityType}:${context.entityId} provider=${provider.name} durationMs=${Date.now() - startedAt}`,
+      );
+
+      return {
+        status: 'ok',
+        ...parsed,
+        generatedAt: new Date().toISOString(),
+        model: completion.model,
+      };
+    } catch (err) {
+      const reason = this.describeFailure(err);
+      this.logger.warn(
+        `summary unavailable template=${templateId} entity=${context.entityType}:${context.entityId} reason=${reason} durationMs=${Date.now() - startedAt}`,
+      );
+      return { status: 'unavailable', message: 'AI summary unavailable.' };
+    }
+  }
+
+  /**
+   * Any AI-layer failure degrades gracefully — a Provider that's
+   * genuinely down, unconfigured, or slow is an operational condition,
+   * not a bug. `NotImplementedException` is included here deliberately:
+   * it's how an unimplemented stub Provider (OpenAI/Claude/Gemini as of
+   * this sprint) fails, and switching `AI_PROVIDER` to one of them
+   * should degrade the same way a real outage would, not 500.
+   */
+  private describeFailure(err: unknown): string {
+    if (err instanceof AiProviderError) return err.reason;
+    if (err instanceof NotImplementedException) return 'not_implemented';
+    throw err;
+  }
+}

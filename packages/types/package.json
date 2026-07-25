@@ -1,0 +1,19 @@
+{
+  "name": "@agentcrm/types",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shared TypeScript types (API request/response shapes, domain DTOs) consumed by apps/web and apps/api.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@agentcrm/config": "workspace:*",
+    "eslint": "^9.18.0",
+    "typescript": "^5.5.4",
+    "typescript-eslint": "^8.20.0"
+  }
+}

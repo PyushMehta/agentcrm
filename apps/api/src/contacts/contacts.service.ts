@@ -1,0 +1,245 @@
+import {
+  ConflictException,
+  forwardRef,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  ContactsRepository,
+  ContactFilters,
+  ContactSort,
+} from './contacts.repository';
+import { TagsRepository } from './repositories/tags.repository';
+import { CreateContactDto } from './dto/create-contact.dto';
+import { UpdateContactDto } from './dto/update-contact.dto';
+import { QueryContactsDto } from './dto/query-contacts.dto';
+import { ContactResponseDto } from './dto/contact-response.dto';
+import { PaginatedContactsResponseDto } from './dto/paginated-contacts-response.dto';
+import { CompaniesService } from '../companies/companies.service';
+
+/**
+ * Owns Contact business rules: duplicate-email checking, tag resolution,
+ * and shaping responses. Every method takes `organizationId` explicitly
+ * (never trusted from anywhere but the authenticated request context —
+ * see ContactsController) and passes it straight through to the
+ * Repository, which is the layer that actually enforces it in SQL. See
+ * docs/AUTHENTICATION.md §8 and docs/02_DATABASE.md §4.
+ *
+ * `forwardRef(() => CompaniesService)` — see the matching note on
+ * CompaniesService for why this bidirectional dependency is deliberate,
+ * not accidental.
+ */
+@Injectable()
+export class ContactsService {
+  constructor(
+    private readonly contactsRepository: ContactsRepository,
+    private readonly tagsRepository: TagsRepository,
+    @Inject(forwardRef(() => CompaniesService))
+    private readonly companiesService: CompaniesService,
+  ) {}
+
+  async create(
+    organizationId: string,
+    createdById: string,
+    dto: CreateContactDto,
+  ): Promise<ContactResponseDto> {
+    if (dto.email) {
+      await this.assertEmailAvailable(organizationId, dto.email);
+    }
+
+    if (dto.companyId) {
+      await this.companiesService.assertBelongsToOrganization(
+        dto.companyId,
+        organizationId,
+      );
+    }
+
+    const tags = await this.tagsRepository.findOrCreateMany(
+      organizationId,
+      createdById,
+      dto.tags ?? [],
+    );
+
+    const contact = await this.contactsRepository.create({
+      organizationId,
+      createdById,
+      firstName: dto.firstName,
+      lastName: dto.lastName,
+      email: dto.email,
+      phone: dto.phone,
+      companyId: dto.companyId,
+      jobTitle: dto.jobTitle,
+      status: dto.status,
+      source: dto.source,
+      notes: dto.notes,
+      website: dto.website,
+      linkedin: dto.linkedin,
+      timezone: dto.timezone,
+      tagIds: tags.map((tag) => tag.id),
+    });
+
+    return ContactResponseDto.fromEntity(contact);
+  }
+
+  async findOne(
+    id: string,
+    organizationId: string,
+  ): Promise<ContactResponseDto> {
+    const contact = await this.contactsRepository.findById(id, organizationId);
+    if (!contact) {
+      throw new NotFoundException(`Contact ${id} was not found.`);
+    }
+    return ContactResponseDto.fromEntity(contact);
+  }
+
+  async findAll(
+    organizationId: string,
+    query: QueryContactsDto,
+  ): Promise<PaginatedContactsResponseDto> {
+    const filters: ContactFilters = {
+      search: query.search,
+      status: query.status,
+      source: query.source,
+      tagNames: query.tags,
+      companyId: query.companyId,
+    };
+    const sort: ContactSort = { field: query.sortBy, order: query.sortOrder };
+
+    const { items, total } = await this.contactsRepository.findManyPaginated(
+      organizationId,
+      filters,
+      sort,
+      query.page,
+      query.limit,
+    );
+
+    return PaginatedContactsResponseDto.build(
+      items.map((item) => ContactResponseDto.fromEntity(item)),
+      total,
+      query.page,
+      query.limit,
+    );
+  }
+
+  /** Used by CompaniesService for GET /companies/:id/contacts — a
+   * narrower "just this company's contacts, paginated" query, distinct
+   * from findAll's full search/filter/sort surface. The company itself
+   * has already been existence-and-ownership-checked by the caller. */
+  async findAllByCompany(
+    organizationId: string,
+    companyId: string,
+    page: number,
+    limit: number,
+  ): Promise<PaginatedContactsResponseDto> {
+    const { items, total } = await this.contactsRepository.findManyPaginated(
+      organizationId,
+      { companyId },
+      { field: 'createdAt', order: 'desc' },
+      page,
+      limit,
+    );
+
+    return PaginatedContactsResponseDto.build(
+      items.map((item) => ContactResponseDto.fromEntity(item)),
+      total,
+      page,
+      limit,
+    );
+  }
+
+  async update(
+    id: string,
+    organizationId: string,
+    createdById: string,
+    dto: UpdateContactDto,
+  ): Promise<ContactResponseDto> {
+    const existing = await this.contactsRepository.findById(id, organizationId);
+    if (!existing) {
+      throw new NotFoundException(`Contact ${id} was not found.`);
+    }
+
+    if (dto.email && dto.email !== existing.email) {
+      await this.assertEmailAvailable(organizationId, dto.email, id);
+    }
+
+    if (dto.companyId && dto.companyId !== existing.companyId) {
+      await this.companiesService.assertBelongsToOrganization(
+        dto.companyId,
+        organizationId,
+      );
+    }
+
+    let tagIds: string[] | undefined;
+    if (dto.tags !== undefined) {
+      const tags = await this.tagsRepository.findOrCreateMany(
+        organizationId,
+        createdById,
+        dto.tags,
+      );
+      tagIds = tags.map((tag) => tag.id);
+    }
+
+    const updated = await this.contactsRepository.update(id, {
+      firstName: dto.firstName,
+      lastName: dto.lastName,
+      email: dto.email,
+      phone: dto.phone,
+      companyId: dto.companyId,
+      jobTitle: dto.jobTitle,
+      status: dto.status,
+      source: dto.source,
+      notes: dto.notes,
+      website: dto.website,
+      linkedin: dto.linkedin,
+      timezone: dto.timezone,
+      tagIds,
+    });
+
+    return ContactResponseDto.fromEntity(updated);
+  }
+
+  async remove(id: string, organizationId: string): Promise<void> {
+    const existing = await this.contactsRepository.findById(id, organizationId);
+    if (!existing) {
+      throw new NotFoundException(`Contact ${id} was not found.`);
+    }
+    await this.contactsRepository.softDelete(id);
+  }
+
+  /** Used by ActivitiesService (Sprint 4) to verify a client-supplied
+   * `contactId` actually belongs to the caller's Organization before an
+   * Activity is ever linked to it — same posture as
+   * CompaniesService.assertBelongsToOrganization for `companyId`. */
+  async assertBelongsToOrganization(
+    contactId: string,
+    organizationId: string,
+  ): Promise<void> {
+    const contact = await this.contactsRepository.findById(
+      contactId,
+      organizationId,
+    );
+    if (!contact) {
+      throw new NotFoundException(
+        `Contact ${contactId} was not found in this organization.`,
+      );
+    }
+  }
+
+  private async assertEmailAvailable(
+    organizationId: string,
+    email: string,
+    excludeContactId?: string,
+  ): Promise<void> {
+    const existing = await this.contactsRepository.findByEmail(
+      organizationId,
+      email,
+      excludeContactId,
+    );
+    if (existing) {
+      throw new ConflictException(
+        `A contact with email "${email}" already exists in this organization.`,
+      );
+    }
+  }
+}
