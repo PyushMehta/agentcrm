@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { EventEmitterModule } from '@nestjs/event-emitter';
 import { validateEnv } from './config/env.validation';
 import { PrismaModule } from './prisma/prisma.module';
 import { UsersModule } from './users/users.module';
@@ -14,6 +15,8 @@ import { AiModule } from './ai/ai.module';
 import { AiSummaryModule } from './ai-summary/ai-summary.module';
 import { AiSalesModule } from './ai-sales/ai-sales.module';
 import { RagModule } from './rag/rag.module';
+import { WorkflowsModule } from './workflows/workflows.module';
+import { ChatModule } from './chat/chat.module';
 import { HealthModule } from './health/health.module';
 
 @Module({
@@ -22,6 +25,15 @@ import { HealthModule } from './health/health.module';
       isGlobal: true,
       validate: validateEnv,
     }),
+    // Global (default: `global: true`) — makes `EventEmitter2` injectable
+    // anywhere in the app, and `@OnEvent` listeners discoverable anywhere,
+    // without every module needing to import this one explicitly. This is
+    // what lets DealsService/ContactsService/CompaniesService emit
+    // workflow-trigger events and WorkflowsService listen for them without
+    // either module importing the other — see WorkflowsModule's class
+    // comment and README.md "Automation Workflows §Why EventEmitter2, not
+    // a direct service call."
+    EventEmitterModule.forRoot(),
     PrismaModule,
     UsersModule,
     OrganizationsModule,
@@ -35,6 +47,8 @@ import { HealthModule } from './health/health.module';
     AiSummaryModule,
     AiSalesModule,
     RagModule,
+    WorkflowsModule,
+    ChatModule,
     HealthModule,
   ],
 })

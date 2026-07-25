@@ -8,16 +8,21 @@ import type {
   AiRecommendationResponse,
   AiSummaryResponse,
   BoardQueryParams,
+  ChatAnswerResponse,
   Company,
   CompaniesQueryParams,
   Contact,
   ContactsQueryParams,
+  Conversation,
+  ConversationsQueryParams,
+  ConversationSummary,
   CreateActivityInput,
   CreateCompanyInput,
   CreateContactInput,
   CreateDealInput,
   CreatePipelineInput,
   CreateStageInput,
+  CreateWorkflowInput,
   Deal,
   DealsQueryParams,
   Document,
@@ -32,6 +37,9 @@ import type {
   PipelinesQueryParams,
   PipelineStage,
   RagQueryInput,
+  RenameConversationInput,
+  SendMessageInput,
+  TestWorkflowInput,
   TimelineQueryParams,
   UpdateActivityInput,
   UpdateCompanyInput,
@@ -39,6 +47,10 @@ import type {
   UpdateDealInput,
   UpdatePipelineInput,
   UpdateStageInput,
+  UpdateWorkflowInput,
+  Workflow,
+  WorkflowExecutionResult,
+  WorkflowsQueryParams,
 } from '@agentcrm/types';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
@@ -772,4 +784,163 @@ export function getRagSources(
   queryId: string,
 ): Promise<AiRagSource[]> {
   return apiFetch(`/rag/sources/${queryId}`, { accessToken });
+}
+
+// --- Automation Workflows (Sprint 10) ------------------------------------
+
+function buildWorkflowsQueryString(params: WorkflowsQueryParams): string {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.limit) search.set('limit', String(params.limit));
+  if (params.search) search.set('search', params.search);
+  if (params.event) search.set('event', params.event);
+  if (params.enabled !== undefined)
+    search.set('enabled', String(params.enabled));
+  const qs = search.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function listWorkflows(
+  accessToken: string,
+  params: WorkflowsQueryParams = {},
+): Promise<PaginatedResult<Workflow>> {
+  return apiFetch(`/workflows${buildWorkflowsQueryString(params)}`, {
+    accessToken,
+  });
+}
+
+export function getWorkflow(
+  accessToken: string,
+  id: string,
+): Promise<Workflow> {
+  return apiFetch(`/workflows/${id}`, { accessToken });
+}
+
+export function createWorkflow(
+  accessToken: string,
+  input: CreateWorkflowInput,
+): Promise<Workflow> {
+  return apiFetch('/workflows', { method: 'POST', body: input, accessToken });
+}
+
+export function updateWorkflow(
+  accessToken: string,
+  id: string,
+  input: UpdateWorkflowInput,
+): Promise<Workflow> {
+  return apiFetch(`/workflows/${id}`, {
+    method: 'PATCH',
+    body: input,
+    accessToken,
+  });
+}
+
+export function deleteWorkflow(accessToken: string, id: string): Promise<void> {
+  return apiFetch(`/workflows/${id}`, { method: 'DELETE', accessToken });
+}
+
+export function enableWorkflow(
+  accessToken: string,
+  id: string,
+): Promise<Workflow> {
+  return apiFetch(`/workflows/${id}/enable`, {
+    method: 'PATCH',
+    accessToken,
+  });
+}
+
+export function disableWorkflow(
+  accessToken: string,
+  id: string,
+): Promise<Workflow> {
+  return apiFetch(`/workflows/${id}/disable`, {
+    method: 'PATCH',
+    accessToken,
+  });
+}
+
+export function testWorkflow(
+  accessToken: string,
+  id: string,
+  input: TestWorkflowInput = {},
+): Promise<WorkflowExecutionResult> {
+  return apiFetch(`/workflows/${id}/test`, {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+// --- AI Chat Assistant (Sprint 11) ---------------------------------------
+// `sendMessage` always resolves 200 with `ChatAnswerResponse`
+// (`status: 'ok' | 'unavailable'`) — never a thrown ApiError for an AI
+// failure specifically, same contract as every AI endpoint since Sprint 7.
+
+export function sendMessage(
+  accessToken: string,
+  input: SendMessageInput,
+): Promise<ChatAnswerResponse> {
+  return apiFetch('/chat', { method: 'POST', body: input, accessToken });
+}
+
+function buildConversationsQueryString(
+  params: ConversationsQueryParams,
+): string {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.limit) search.set('limit', String(params.limit));
+  if (params.search) search.set('search', params.search);
+  const qs = search.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function listConversations(
+  accessToken: string,
+  params: ConversationsQueryParams = {},
+): Promise<PaginatedResult<ConversationSummary>> {
+  return apiFetch(
+    `/chat/conversations${buildConversationsQueryString(params)}`,
+    {
+      accessToken,
+    },
+  );
+}
+
+export function getConversation(
+  accessToken: string,
+  id: string,
+): Promise<Conversation> {
+  return apiFetch(`/chat/conversations/${id}`, { accessToken });
+}
+
+export function deleteConversation(
+  accessToken: string,
+  id: string,
+): Promise<void> {
+  return apiFetch(`/chat/conversations/${id}`, {
+    method: 'DELETE',
+    accessToken,
+  });
+}
+
+export function renameConversation(
+  accessToken: string,
+  id: string,
+  input: RenameConversationInput,
+): Promise<Conversation> {
+  return apiFetch(`/chat/conversations/${id}/title`, {
+    method: 'PATCH',
+    body: input,
+    accessToken,
+  });
+}
+
+export function regenerateLastMessage(
+  accessToken: string,
+  id: string,
+): Promise<ChatAnswerResponse> {
+  return apiFetch(`/chat/conversations/${id}/regenerate`, {
+    method: 'POST',
+    accessToken,
+  });
 }

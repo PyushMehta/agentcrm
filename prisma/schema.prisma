@@ -71,6 +71,8 @@ model Organization {
   dealTags          DealTag[]
   documents         Document[]
   documentQueryLogs DocumentQueryLog[]
+  workflows         Workflow[]
+  conversations     Conversation[]
 
   @@map("organizations")
 }
@@ -106,6 +108,8 @@ model User {
   createdDealTags       DealTag[]
   uploadedDocuments     Document[]
   documentQueries       DocumentQueryLog[]
+  createdWorkflows      Workflow[]
+  conversations         Conversation[]
 
   @@map("users")
 }
@@ -1080,4 +1084,196 @@ enum RagConfidence {
   HIGH
   MEDIUM
   LOW
+}
+
+// =============================================================================
+// Sprint 10 — Automation Workflows
+//
+// "If this CRM event happens, run these actions" — entirely synchronous,
+// entirely in-process. There is no job queue, no cron, no background
+// worker anywhere in this codebase (deliberately excluded — see
+// README.md "Automation Workflows §Why synchronous execution"), so a
+// Workflow's actions run to completion inside the same HTTP request that
+// triggered the event (a Deal create/update/move, a Company create, a
+// Contact create), via NestJS's in-process EventEmitter2 (`emitAsync`,
+// awaited) rather than any external transport.
+// =============================================================================
+
+// The five CRM events a Workflow can trigger on — a fixed, curated
+// vocabulary (same "AI-readability"/structured-over-free-text rationale
+// as every other status-shaped enum in this schema), not an arbitrary
+// string, so `WorkflowsRepository.findEnabledByEvent` can index and
+// match on it directly.
+enum WorkflowEvent {
+  DEAL_CREATED
+  DEAL_UPDATED
+  DEAL_STAGE_CHANGED
+  COMPANY_CREATED
+  CONTACT_CREATED
+}
+
+// The three action kinds a WorkflowAction can perform, each executed by
+// reusing an existing Service (ActivitiesService, or AiService via the
+// same AiService.generateRecommendation/generateEmailDraft methods
+// Sprint 8's AI Sales Assistant already calls) — never a new, parallel
+// implementation of "create an activity" or "call the AI layer." See
+// WorkflowActionExecutorService.
+enum WorkflowActionType {
+  CREATE_ACTIVITY
+  GENERATE_AI_EMAIL
+  GENERATE_AI_NEXT_ACTION
+}
+
+// ---------------------------------------------------------------------------
+// Workflow — one automation rule. Tenant-scoped, attributed, soft-
+// deletable — same baseline pattern as every other user-facing table in
+// this schema. `enabled` gates automatic execution only (see
+// WorkflowsService.handleEvent) — a disabled Workflow can still be run
+// via `POST /workflows/:id/test`, the sprint's explicit manual-test
+// requirement, since testing a not-yet-enabled Workflow before flipping
+// it on is the whole point of that endpoint.
+//
+// `conditions` (Json, nullable) is deliberately a single optional
+// `{field, value}` equality check, not an arbitrary rule tree — the
+// sprint brief asks for "Simple forms only. No drag-and-drop builder,"
+// and one flat key/value pair is exactly what a plain HTML form can
+// collect without a rule-builder UI. See
+// apps/api/src/workflows/condition-evaluator.util.ts.
+// ---------------------------------------------------------------------------
+model Workflow {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+  createdById    String @map("created_by_id")
+
+  name        String
+  description String?
+  event       WorkflowEvent
+  enabled     Boolean       @default(true)
+  // {field: value} — see the model comment above and
+  // condition-evaluator.util.ts. Null/empty means "always matches."
+  conditions  Json?
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  organization Organization     @relation(fields: [organizationId], references: [id])
+  createdBy    User             @relation(fields: [createdById], references: [id])
+  actions      WorkflowAction[]
+
+  @@index([organizationId, deletedAt])
+  // Backs WorkflowsService.handleEvent's exact query shape: every
+  // enabled Workflow for this Organization matching the event that just
+  // fired.
+  @@index([organizationId, event, enabled])
+  @@map("workflows")
+}
+
+// ---------------------------------------------------------------------------
+// WorkflowAction — one step in a Workflow's action list, executed in
+// `order`. Carries its OWN `organizationId` (one hop from Workflow) —
+// same direct-scoped-lookup rationale already applied to PipelineStage
+// (Sprint 5) and DocumentChunk (Sprint 9): nothing in this sprint
+// actually needs to query WorkflowAction directly by id without its
+// parent Workflow, but the convention is kept consistent rather than
+// making this one table the exception.
+//
+// `config` (Json, nullable) holds action-specific fields — e.g.
+// CREATE_ACTIVITY's `{title, content, activityType}`. GENERATE_AI_EMAIL
+// and GENERATE_AI_NEXT_ACTION need no config at all: their target
+// entity (which Contact, which Deal) comes from the triggering event's
+// payload, not a stored field — see WorkflowActionExecutorService.
+// ---------------------------------------------------------------------------
+model WorkflowAction {
+  id             String @id @default(uuid())
+  workflowId     String @map("workflow_id")
+  organizationId String @map("organization_id")
+
+  type   WorkflowActionType
+  order  Int
+  config Json?
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  workflow Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([workflowId, order])
+  @@map("workflow_actions")
+}
+
+// =============================================================================
+// Sprint 11 — AI Chat Assistant
+//
+// A multi-turn, RAG-grounded conversational interface — NOT an agent, NOT
+// LangGraph, NOT tool execution (see README.md "AI Chat Assistant" for the
+// full scope boundary). A Conversation is a durable, queryable record a
+// human reads back later; it is deliberately NOT the same thing as an
+// in-flight LLM call's transient state.
+// =============================================================================
+
+enum ConversationMessageRole {
+  USER
+  ASSISTANT
+  SYSTEM
+}
+
+// ---------------------------------------------------------------------------
+// Conversation — one chat session. Tenant-scoped AND user-scoped: unlike a
+// Workflow or a Document (visible to the whole Organization), a
+// Conversation is private to the User who started it — both fields are
+// enforced together on every read (see ConversationsRepository), not just
+// organizationId alone. Soft-deletable, same baseline pattern as every
+// other user-facing table in this schema.
+// ---------------------------------------------------------------------------
+model Conversation {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+  userId         String @map("user_id")
+
+  title String
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  organization Organization          @relation(fields: [organizationId], references: [id])
+  user         User                  @relation(fields: [userId], references: [id])
+  messages     ConversationMessage[]
+
+  @@index([organizationId, userId, deletedAt])
+  @@index([organizationId, userId, updatedAt])
+  @@map("conversations")
+}
+
+// ---------------------------------------------------------------------------
+// ConversationMessage — one turn. Deliberately the exact field list the
+// sprint brief specifies, no more: no `organizationId` denormalized onto
+// the row (unlike DocumentChunk/WorkflowAction in Sprints 9-10) — every
+// access path to a Conversation's messages is already mediated through
+// `ConversationsService` resolving and org/user-checking the parent
+// Conversation first, so a second scoping column here would be redundant,
+// not defense-in-depth. No embeddings, no token counts, no per-message
+// soft-delete — see README.md for why each is deliberately absent.
+//
+// `metadata` (Json, nullable) carries an ASSISTANT message's `sources`
+// (`ChatSource[]`) and `confidence` — the RAG citation data a message
+// needs to redisplay on reload without re-querying `RetrievalService`.
+// USER/SYSTEM messages leave it null.
+// ---------------------------------------------------------------------------
+model ConversationMessage {
+  id             String @id @default(uuid())
+  conversationId String @map("conversation_id")
+
+  role     ConversationMessageRole
+  content  String                  @db.Text
+  metadata Json?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@map("conversation_messages")
 }

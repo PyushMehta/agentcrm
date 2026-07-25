@@ -20,6 +20,12 @@ import { DocumentQueryLogsRepository } from './repositories/document-query-logs.
  * `forwardRef` around. Its own `ThrottlerModule.forRoot` (distinct name
  * from `ai-summary`'s and `ai-sales`'s) scopes rate limiting to
  * `DocumentsController`/`RagController` only.
+ *
+ * Sprint 11: exports `RetrievalService` and `DocumentsRepository` so
+ * `ChatModule` can reuse the exact same retrieval path the RAG query
+ * endpoint uses — "Do NOT duplicate retrieval logic" per that sprint's
+ * brief. One-directional (`ChatModule` imports `RagModule`, not the
+ * reverse), so no `forwardRef` is introduced by this.
  */
 @Module({
   imports: [
@@ -38,5 +44,6 @@ import { DocumentQueryLogsRepository } from './repositories/document-query-logs.
     DocumentChunksRepository,
     DocumentQueryLogsRepository,
   ],
+  exports: [RetrievalService, DocumentsRepository],
 })
 export class RagModule {}

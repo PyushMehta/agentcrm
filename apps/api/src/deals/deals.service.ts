@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { Prisma, PipelineStage } from '@prisma/client';
 import { DealsRepository, DealFilters, DealSort } from './deals.repository';
 import { DealTagsRepository } from './repositories/deal-tags.repository';
@@ -20,6 +21,7 @@ import { CompaniesService } from '../companies/companies.service';
 import { MembershipsService } from '../organizations/memberships.service';
 import { PipelinesService } from '../pipelines/pipelines.service';
 import { StagesService } from '../pipelines/stages.service';
+import type { WorkflowEventEntity } from '../workflows/interfaces/workflow-event.interface';
 
 interface DerivedStatusFields {
   status: 'OPEN' | 'WON' | 'LOST';
@@ -45,6 +47,15 @@ interface DerivedStatusFields {
  * (DealsService → PipelinesService/StagesService), and a Pipeline's
  * Kanban board needs its Deals (PipelinesService → DealsService, see
  * `getBoardData` below).
+ *
+ * Sprint 10: `create`/`update`/`move` each emit a workflow-trigger event
+ * (`DEAL_CREATED`/`DEAL_UPDATED`/`DEAL_STAGE_CHANGED`) via the globally
+ * injectable `EventEmitter2`, awaited (`emitAsync`) so any matching
+ * Workflow's actions finish before the request returns — see
+ * README.md "Automation Workflows §Why synchronous execution." This
+ * Service never imports `WorkflowsModule`/`WorkflowsService` directly —
+ * see that module's class comment for why an event bus, not a direct
+ * call, is what keeps this a one-directional dependency.
  */
 @Injectable()
 export class DealsService {
@@ -58,6 +69,7 @@ export class DealsService {
     private readonly pipelinesService: PipelinesService,
     @Inject(forwardRef(() => StagesService))
     private readonly stagesService: StagesService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async create(
@@ -126,7 +138,14 @@ export class DealsService {
       tagIds: tags.map((tag) => tag.id),
     });
 
-    return DealResponseDto.fromEntity(deal);
+    const response = DealResponseDto.fromEntity(deal);
+    await this.emitWorkflowEvent(
+      'DEAL_CREATED',
+      organizationId,
+      createdById,
+      this.buildDealEventEntity(response, stage),
+    );
+    return response;
   }
 
   async findOne(id: string, organizationId: string): Promise<DealResponseDto> {
@@ -202,6 +221,7 @@ export class DealsService {
   async update(
     id: string,
     organizationId: string,
+    userId: string,
     dto: UpdateDealDto,
   ): Promise<DealResponseDto> {
     const existing = await this.dealsRepository.findById(id, organizationId);
@@ -256,7 +276,14 @@ export class DealsService {
       tagIds,
     });
 
-    return DealResponseDto.fromEntity(updated);
+    const response = DealResponseDto.fromEntity(updated);
+    await this.emitWorkflowEvent(
+      'DEAL_UPDATED',
+      organizationId,
+      userId,
+      this.buildDealEventEntity(response),
+    );
+    return response;
   }
 
   /** The sole path a Deal's Stage — and, derived from it, `status`/
@@ -265,6 +292,7 @@ export class DealsService {
   async move(
     id: string,
     organizationId: string,
+    userId: string,
     dto: MoveDealDto,
   ): Promise<DealResponseDto> {
     const existing = await this.dealsRepository.findById(id, organizationId);
@@ -290,7 +318,14 @@ export class DealsService {
       closedReason: derived.closedReason,
     });
 
-    return DealResponseDto.fromEntity(updated);
+    const response = DealResponseDto.fromEntity(updated);
+    await this.emitWorkflowEvent(
+      'DEAL_STAGE_CHANGED',
+      organizationId,
+      userId,
+      this.buildDealEventEntity(response, stage),
+    );
+    return response;
   }
 
   async remove(id: string, organizationId: string): Promise<void> {
@@ -358,6 +393,65 @@ export class DealsService {
       throw new NotFoundException(
         `User ${userId} was not found in this organization.`,
       );
+    }
+  }
+
+  /** Builds the Sprint 10 workflow-trigger payload from data this Service
+   * already has in hand — no extra fetch. `stage` (only available in
+   * `create`/`move`, which already resolve it for status-derivation) adds
+   * `stageName`/`isWon`/`isLost`; `update` omits them, which is fine —
+   * `DEAL_UPDATED` conditions are expected to check `priority`/`status`,
+   * not stage, since stage changes fire their own `DEAL_STAGE_CHANGED`
+   * event. See WorkflowEventEntity's doc comment for the full rationale
+   * (this is deliberately lighter than SalesAssistantService's on-demand
+   * context — no `pipelineName`, no live `contactTitle` lookup). */
+  private buildDealEventEntity(
+    deal: DealResponseDto,
+    stage?: PipelineStage,
+  ): WorkflowEventEntity {
+    return {
+      dealId: deal.id,
+      dealName: deal.name,
+      pipelineId: deal.pipelineId,
+      stageId: deal.stageId,
+      stageName: stage?.name,
+      isWon: stage?.isWon,
+      isLost: stage?.isLost,
+      status: deal.status,
+      priority: deal.priority,
+      value: deal.value,
+      expectedCloseDate: deal.expectedCloseDate,
+      companyId: deal.companyId ?? undefined,
+      companyName: deal.company?.name,
+      companyIndustry: deal.company?.industry ?? undefined,
+      contactId: deal.primaryContactId ?? undefined,
+      contactName: deal.primaryContact
+        ? `${deal.primaryContact.firstName} ${deal.primaryContact.lastName}`
+        : undefined,
+    };
+  }
+
+  /** Never allowed to throw back into the caller — `WorkflowsService.
+   * handleEvent` (the `@OnEvent` listener on the other end) already
+   * wraps its own body in try/catch, but `emitAsync` itself could
+   * theoretically reject if a listener throws synchronously before
+   * entering that try block, so this is defense in depth for the same
+   * "automation failures must never break the CRM" rule. */
+  private async emitWorkflowEvent(
+    event: 'DEAL_CREATED' | 'DEAL_UPDATED' | 'DEAL_STAGE_CHANGED',
+    organizationId: string,
+    triggeredById: string,
+    entity: WorkflowEventEntity,
+  ): Promise<void> {
+    try {
+      await this.eventEmitter.emitAsync(event, {
+        organizationId,
+        triggeredById,
+        event,
+        entity,
+      });
+    } catch {
+      // Swallowed deliberately — see this method's doc comment.
     }
   }
 }

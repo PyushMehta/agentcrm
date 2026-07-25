@@ -12,6 +12,7 @@ import { dealRiskAnalysisPromptTemplate } from './deal-risk-analysis.template';
 import { dealFollowupPromptTemplate } from './deal-followup.template';
 import { contactFollowupEmailPromptTemplate } from './contact-followup-email.template';
 import { ragAnswerPromptTemplate } from './rag-answer.template';
+import { chatAnswerPromptTemplate } from './chat-answer.template';
 
 /**
  * Every built-in prompt template, registered into PromptRegistryService
@@ -39,4 +40,5 @@ export const ALL_PROMPT_TEMPLATES: PromptTemplate[] = [
   dealFollowupPromptTemplate,
   contactFollowupEmailPromptTemplate,
   ragAnswerPromptTemplate,
+  chatAnswerPromptTemplate,
 ];

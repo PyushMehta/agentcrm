@@ -63,7 +63,7 @@ export class DealsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateDealDto,
   ): Promise<DealResponseDto> {
-    return this.dealsService.update(id, user.organizationId, dto);
+    return this.dealsService.update(id, user.organizationId, user.userId, dto);
   }
 
   @Delete(':id')
@@ -81,6 +81,6 @@ export class DealsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: MoveDealDto,
   ): Promise<DealResponseDto> {
-    return this.dealsService.move(id, user.organizationId, dto);
+    return this.dealsService.move(id, user.organizationId, user.userId, dto);
   }
 }

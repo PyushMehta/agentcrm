@@ -1,4 +1,4 @@
-export type PromptCategory = 'summary' | 'coaching' | 'recommendation';
+export type PromptCategory = 'summary' | 'coaching' | 'recommendation' | 'chat';
 
 /**
  * A reusable prompt, registered once in the Prompt Registry and rendered

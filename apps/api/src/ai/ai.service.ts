@@ -16,6 +16,10 @@ import {
   parseAiRagAnswerContent,
   type ParsedAiRagAnswer,
 } from './utils/parse-ai-rag-answer.util';
+import {
+  parseAiChatContent,
+  type ParsedAiChatAnswer,
+} from './utils/parse-ai-chat.util';
 import { AI_LAYER_VERSION } from './ai.constants';
 import { AiHealthResponseDto } from './dto/ai-health-response.dto';
 
@@ -172,6 +176,41 @@ export class AiService {
       'rag answer',
       parseAiRagAnswerContent,
       'AI answer unavailable.',
+    );
+  }
+
+  /**
+   * Same contract again, `{answer, confidence}` shape (Sprint 11 — AI
+   * Chat Assistant) — structurally identical to `generateRagAnswer`,
+   * kept as its own method (not a thin alias) because it's a distinct
+   * intent-level operation or the "no chat-specific method" review
+   * question writes itself: `variables` carries `history` in addition to
+   * `query`/`context`, and the two are backed by different prompt
+   * templates (`chat-answer` vs `rag-answer`) that could diverge further
+   * later (e.g. a stricter conciseness instruction for chat) without
+   * this method's callers ever knowing. Deliberately does **not** return
+   * `sources` — same reasoning as `generateRagAnswer`; `ChatService`
+   * attaches those itself from real retrieval results.
+   */
+  generateChatAnswer(
+    templateId: string,
+    variables: Record<string, string>,
+    context: AiGenerationContext,
+  ): Promise<
+    | ({
+        status: 'ok';
+        generatedAt: string;
+        model: string;
+      } & ParsedAiChatAnswer)
+    | { status: 'unavailable'; message: string }
+  > {
+    return this.generateStructured(
+      templateId,
+      variables,
+      context,
+      'chat answer',
+      parseAiChatContent,
+      'AI assistant unavailable.',
     );
   }
 

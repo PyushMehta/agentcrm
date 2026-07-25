@@ -2,29 +2,24 @@
 
 An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 
-> **Status:** Sprint 9 — RAG Knowledge Base. Multi-tenant auth (Sprint 1),
+> **Status:** Sprint 11 — AI Chat Assistant. Multi-tenant auth (Sprint 1),
 > Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3), Activities &
 > Timeline (Sprint 4), a full sales pipeline with Kanban board (Sprint
 > 5), the AI provider/prompt/tool architecture (Sprint 6), structured AI
-> Summaries (Sprint 7), AI-assisted sales recommendations (Sprint 8),
-> and now a real, persistent knowledge base: upload a `.txt`/`.md`
-> document, it's chunked and embedded locally, and questions get
-> answered **grounded strictly in retrieved excerpts** — with cited
-> sources, a similarity score per source, and an honest "I don't know"
-> when nothing relevant is on file, never a fabricated answer. This is
-> the first sprint where the AI layer generates from _retrieved_
-> content instead of only structured CRM records, and the first sprint
-> to persist anything AI-related at all (Sprints 7–8's summaries and
-> recommendations are deliberately never stored — see
-> [AI Summaries §Database](#ai-summaries)). Embeddings run locally too:
-> `LocalModelProvider` gained a real `embed()` alongside its existing
-> `complete()`, calling Ollama's `all-minilm` model (45MB, 384-dim
-> vectors) — still no paid API, no API key, same provider abstraction
-> Sprint 6 established, extended rather than redesigned.
-> **Still no chat, agents, LangGraph, tool execution, background jobs,
-> WebSockets, or streaming** — see
-> [RAG Knowledge Base](#rag-knowledge-base) below and [`docs/`](docs/)
-> for product and architecture documentation, starting with
+> Summaries (Sprint 7), AI-assisted sales recommendations (Sprint 8), a
+> real, persistent RAG knowledge base (Sprint 9), automation Workflows
+> (Sprint 10), and now the first **conversational** interface: a
+> multi-turn chat that answers CRM questions grounded in the knowledge
+> base, remembers the last 10 messages of a conversation, cites its
+> sources, and persists every conversation as a real, reloadable record.
+> **This is explicitly not an agent** — no planning loop, no tool
+> calling, no autonomous action, no LangGraph; one retrieval call, one
+> grounded generation, one persisted reply, every turn, reusing
+> `RetrievalService`/`AiService` exactly as Sprint 9's one-shot RAG query
+> already does. **Still no agents, tool execution, background jobs,
+> WebSockets, or real streaming** — see
+> [AI Chat Assistant](#ai-chat-assistant) below and [`docs/`](docs/) for
+> product and architecture documentation, starting with
 > [`docs/01_PRD.md`](docs/01_PRD.md).
 
 ## Stack
@@ -1653,6 +1648,566 @@ retrieval, generation) would need to change.
   large a stored chunk actually is, keeping total prompt size
   predictable regardless of `ChunkingService`'s own limits.
 
+## Automation Workflows
+
+Sprint 10. Every prior sprint's AI feature is **pull-based** — a user
+opens a page and clicks "Generate." This sprint adds the first
+**push-based** behavior: a Workflow reacts to a CRM event the instant it
+happens, with no user in the loop. "When a Deal enters Won → log an
+Activity." "When a Contact is created → draft a follow-up email." Built
+entirely from plain forms (Event → Condition → Actions), no rule-tree
+builder, no drag-and-drop — exactly what the sprint brief asks for.
+
+### Execution pipeline
+
+```
+Business Service (DealsService/ContactsService/CompaniesService)
+   │  after a successful create/update/move
+   ▼
+EventEmitter2.emitAsync('DEAL_STAGE_CHANGED', payload)   ← awaited
+   │
+   ▼
+WorkflowsService.handleEvent()          ← an @OnEvent listener, not a
+   │                                       method any Service calls directly
+   ├─▶ WorkflowsRepository.findEnabledByEvent(organizationId, event)
+   │
+   └─▶ for each matching Workflow:
+          ├─▶ evaluateWorkflowCondition(workflow.condition, payload.entity)
+          │      no match → skip, nothing logged
+          └─▶ WorkflowActionExecutorService.execute(workflow.actions, payload)
+                 ├─▶ CREATE_ACTIVITY        → ActivitiesService.create(...)
+                 ├─▶ GENERATE_AI_EMAIL       → AiService.generateEmailDraft(...)
+                 └─▶ GENERATE_AI_NEXT_ACTION → AiService.generateRecommendation(...)
+```
+
+`POST /workflows/:id/test` (the sprint's explicit manual-test
+requirement) runs the exact same `WorkflowActionExecutorService.execute`
+call directly — against caller-supplied sample field values instead of a
+real event — deliberately bypassing the `enabled` check, since testing a
+Workflow before switching it on is the whole point of that endpoint.
+
+### Why EventEmitter2, not a direct service call
+
+The architecture diagram in this sprint's brief shows "Business Service
+→ `WorkflowService.handleEvent(...)`," which reads like a direct method
+call. Implemented literally, that would mean `DealsModule` importing
+`WorkflowsModule` — but `WorkflowsModule` needs `ActivitiesModule` (to
+actually create Activities) and `ActivitiesModule` already imports
+`DealsModule` (to validate `dealId`). That closes a module cycle
+`DealsModule → WorkflowsModule → ActivitiesModule → DealsModule`, and
+unlike the existing, deliberate Deals↔Pipelines/Contacts↔Companies
+`forwardRef()` cycles (which are direct, two-module pairs), this one
+would run three modules deep and require retrofitting `forwardRef()`
+into `ActivitiesModule`'s already-shipped, working imports — a change to
+"completed sprint behavior" this sprint's brief explicitly says to avoid
+unless required.
+
+`EventEmitter2` (`@nestjs/event-emitter`, registered once via
+`EventEmitterModule.forRoot()` in `app.module.ts` — global by default,
+so it's injectable anywhere with zero additional module imports) removes
+the cycle entirely: `DealsService`/`ContactsService`/`CompaniesService`
+depend on nothing new but `EventEmitter2` itself, and `WorkflowsModule`
+depends only on `ActivitiesModule` and `AiModule` — both one-directional,
+neither imports `WorkflowsModule` back. `WorkflowsService.handleEvent`
+is an `@OnEvent` listener discovered app-wide by NestJS's own
+`DiscoveryService`, not a provider any other module needs to import to
+reach. This is the standard, idiomatic NestJS pattern for exactly this
+shape of problem — decoupling "something happened" from "something
+should react to it" — and it happens to be a closer, more literal match
+for the brief's own arrows (an event flowing one direction, a listener
+reacting) than a direct dependency injection would have been.
+
+One implementation pitfall worth naming: `@OnEvent(['DEAL_CREATED', 'DEAL_UPDATED', ...])`
+(a single decorator call with an array of event names) is documented as
+supported, but with the installed `@nestjs/event-emitter`/`eventemitter2`
+versions it silently registered ONE listener for the literal, comma-joined
+string `'DEAL_CREATED,DEAL_UPDATED,...'` instead of five real listeners —
+verified live via `EventEmitter2.eventNames()`, which showed exactly that
+one malformed entry, and confirmed no event ever actually matched
+(`emitAsync` returning `[]`) until switched to five stacked
+`@OnEvent('EVENT_NAME')` decorators on the same method, which registers
+five real, independent listeners. Documented here because it produces no
+error, no warning, no failed request — just a workflow that silently
+never runs, the kind of failure that's easy to ship unnoticed.
+
+### Why synchronous execution
+
+Per the sprint's explicit exclusions (no queue, no cron, no background
+worker), every Workflow action finishes before the triggering request
+returns — `emitAsync` (not the fire-and-forget `emit`) is what makes
+this true: it awaits every listener, and `WorkflowActionExecutorService`
+awaits every action within a Workflow, in order. A `GENERATE_AI_EMAIL`
+or `GENERATE_AI_NEXT_ACTION` action calls the same local model every
+other AI feature in this app does — meaning creating a Deal that
+triggers such a workflow can genuinely take 15-30 seconds to respond,
+the same latency an AI Assistant card's "Generate" button already
+carries, just moved to a different trigger. This is the honest,
+documented cost of "everything executes synchronously inside the
+request" — the natural evolution path, explicitly out of scope here, is
+a job queue (BullMQ/pg-boss) that a Workflow's execution gets pushed
+onto instead of run inline, with `WorkflowActionExecutorService` itself
+needing no changes — only what enqueues and dequeues the call would be
+new.
+
+### Failure handling
+
+Two independent layers, matching the sprint's explicit rules:
+
+- **Per-action**: `WorkflowActionExecutorService.execute` runs each
+  action in a `try/catch` and always produces a `WorkflowActionResult`
+  (`'success' | 'skipped' | 'failed'`) rather than letting one action's
+  exception stop the loop — "if one action fails, remaining actions
+  continue" holds by construction. `GENERATE_AI_EMAIL`/
+  `GENERATE_AI_NEXT_ACTION` report `'skipped'` (not `'failed'`) when the
+  triggering event has no Contact/Deal to target, and `'failed'` with
+  the AI layer's own message when `AiService` returns
+  `status: 'unavailable'` — verified live against this machine's known
+  memory constraint: `POST /workflows/:id/test` against a
+  `GENERATE_AI_NEXT_ACTION` action returned `status: 'failed'`,
+  `message: 'AI recommendation unavailable.'` when Ollama couldn't
+  allocate memory for `qwen3:4b`, with the Deal creation that triggered
+  it still completing normally (201, not 500).
+- **Per-workflow-event**: `WorkflowsService.handleEvent` wraps its
+  entire body (finding matching Workflows, evaluating conditions,
+  running actions) in one more `try/catch`, logging and swallowing any
+  unexpected error — the same "automation failures must never break the
+  CRM" posture Sprints 7-9 already apply to AI failures, extended to
+  automation failures. A bug in this module can never turn a successful
+  Deal/Contact/Company write into a failed HTTP response.
+
+Every non-`success` outcome is logged server-side
+(`WorkflowActionExecutorService`'s `Logger.warn`) and, for a manual test,
+returned directly in the response — nothing is ever silently dropped.
+
+### Database
+
+```prisma
+model Workflow {
+  event       WorkflowEvent   // DEAL_CREATED | DEAL_UPDATED | DEAL_STAGE_CHANGED
+                               // | COMPANY_CREATED | CONTACT_CREATED
+  enabled     Boolean @default(true)
+  conditions  Json?           // {field: value} — a single optional equality check
+  actions     WorkflowAction[]
+}
+model WorkflowAction {
+  type   WorkflowActionType   // CREATE_ACTIVITY | GENERATE_AI_EMAIL | GENERATE_AI_NEXT_ACTION
+  order  Int
+  config Json?                // CREATE_ACTIVITY only: {title, content, activityType}
+}
+```
+
+`conditions` is deliberately one flat `{field: value}` pair, not an
+arbitrary JSON rule tree — a plain HTML form (a field picker + a text
+input) can only ever collect that much without becoming a rule-builder
+UI, which the brief explicitly rules out. `WorkflowAction.organizationId`
+is denormalized directly onto the row (one hop from `Workflow`) — the
+same direct-scoped-lookup convention already applied to `PipelineStage`
+(Sprint 5) and `DocumentChunk` (Sprint 9), kept for consistency even
+though nothing in this sprint queries a `WorkflowAction` without its
+parent `Workflow`. No execution-log table — a Workflow's automatic runs
+are logged (server-side `Logger`, matching how AI generations are
+logged, not persisted, in Sprints 7-9) rather than written to a new
+table, and a manual test's result is returned synchronously in the HTTP
+response; this keeps the schema to exactly the two tables the brief
+names ("Do not add unnecessary tables").
+
+### API
+
+| Endpoint                       | Does                                                                                            |
+| ------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `POST /workflows`              | Create — name, event, optional condition, 1+ actions.                                           |
+| `GET /workflows`               | Paginated list, searchable, filterable by event/enabled.                                        |
+| `GET /workflows/:id`           | Full Workflow, including its ordered actions.                                                   |
+| `PATCH /workflows/:id`         | Update — full-form-save semantics (see below).                                                  |
+| `DELETE /workflows/:id`        | Soft-delete.                                                                                    |
+| `PATCH /workflows/:id/enable`  | Enable — resumes automatic execution.                                                           |
+| `PATCH /workflows/:id/disable` | Disable — automatic execution stops immediately.                                                |
+| `POST /workflows/:id/test`     | Runs the Workflow's actions for real, against caller-supplied sample data, bypassing `enabled`. |
+
+All eight: valid access token required, Organization-scoped,
+rate-limited (its own `ThrottlerModule.forRoot`, guarding the whole
+controller — same posture as `DocumentsController` — since `test` can
+trigger a real AI call). Every route resolves `organizationId` from
+`@CurrentUser()`, never a request
+body/param, and every repository method bakes it into the WHERE clause,
+same enforcement as every other module in this codebase.
+
+**On `PATCH /workflows/:id`'s `conditions`/`actions` semantics:**
+`actions` follows the established "undefined = leave untouched; an array
+(possibly empty… though a Workflow always needs ≥1) fully replaces the
+list" convention (same as Deal/Contact/Company `tagIds`). `condition` is
+tied to the same signal: whenever `actions` OR `condition` is present in
+a PATCH body, `conditions` is fully replaced (and cleared if `condition`
+was omitted) — because `WorkflowForm` always resubmits the Workflow's
+complete state on save, the only genuinely partial update in practice is
+`setEnabled`'s `{enabled}`-only call, which correctly leaves `conditions`
+untouched.
+
+### Frontend
+
+`/automation` — a plain list (Card rows, like `/pipelines`, not a
+paginated DataTable: an Organization's automation rule count is small by
+nature, each one hand-authored) showing every Workflow's event,
+condition, and action count as badges, with Test/Edit/Disable/Delete
+per row and the manual test's result rendered inline (no modal, no
+navigation away). `/automation/new` and `/automation/[id]/edit` share
+one `WorkflowForm` component — the sprint's "simple visual builder":
+an Event `Select`, an optional Condition (a field `Select` scoped to a
+fixed, known-safe list of fields — `WORKFLOW_CONDITION_FIELDS` in
+`@agentcrm/types` — plus a text `Input`), and an Actions list (add/
+remove/reorder via ↑/↓ buttons, same reordering idiom as Sprint 5's
+Pipeline Stages — no drag-and-drop). A `CREATE_ACTIVITY` action's Title/
+Content fields show the four supported `{{token}}` placeholders inline
+as a hint rather than requiring a separate help page.
+
+### Security
+
+- Every Workflow/WorkflowAction is Organization-scoped, enforced at the
+  repository layer exactly like every other table.
+- Cross-tenant execution isolation: `findEnabledByEvent` filters by
+  `organizationId` before `event`, so an event on one tenant can never
+  evaluate, let alone run, another tenant's Workflow — verified live
+  (a Contact created under a second, freshly-registered Organization
+  produced zero Activities, despite the first Organization having an
+  active `CONTACT_CREATED` Workflow).
+- `POST /workflows/:id/test` still requires the caller to own the
+  Workflow being tested (`organizationId` match, 404 otherwise) — it
+  bypasses `enabled`, never tenant ownership.
+- A `CREATE_ACTIVITY` action's `{{token}}` substitution only recognizes
+  four fixed, known-safe field names — no arbitrary property access, no
+  way to reach into the raw event payload beyond what's whitelisted.
+
+### Performance
+
+- Zero-listener workflows (Organizations that haven't built any
+  automation yet) add one indexed, empty-result query per relevant
+  event — `(organizationId, event, enabled)` is a composite index built
+  for exactly this lookup shape.
+- A workflow with no actions that end up needing the AI layer resolves
+  in low single-digit milliseconds (verified: `CREATE_ACTIVITY`-only
+  runs completed well under 100ms in testing); only `GENERATE_AI_*`
+  actions carry real latency, and only when they actually run (a
+  `GENERATE_AI_EMAIL` action on an event with no Contact skips itself
+  immediately, no AI call made).
+- No batching, no debouncing across events — each event runs its
+  matching Workflows independently and immediately, which is exactly
+  the synchronous, no-queue contract this sprint asks for; a very high
+  event-creation rate with expensive AI actions attached is the
+  documented case where the future job-queue upgrade (see "Why
+  synchronous execution" above) would matter.
+
+## AI Chat Assistant
+
+Sprint 11. Every AI feature before this one is a single question with a
+single answer — click "Generate," get one result, done. This sprint adds
+the first **multi-turn** interface: a persisted Conversation a user
+returns to, asks follow-up questions in, renames, and deletes — grounded
+in the same knowledge base Sprint 9's one-shot RAG query already
+searches, using the same `RetrievalService`, the same `AiService`, the
+same graceful-degradation contract.
+
+### Scope boundary — what this explicitly is not
+
+This is **not** an agent. There is no planning loop, no multi-step
+reasoning about what to do next, no tool calling, no ability to take any
+action on the CRM (create/update/delete anything), no LangGraph, and no
+background execution. Every turn is the same fixed, linear pipeline —
+retrieve, build one prompt, generate one answer, persist, return — never
+a model deciding what to do next or invoking a function. The `SYSTEM`
+role exists in `ConversationMessageRole` (per the brief's exact schema)
+but no code path in this sprint ever writes one — it's there so a future
+system-prompt-as-a-persisted-message feature is additive, not a
+migration.
+
+### Conversation flow
+
+```
+User sends a message (conversationId optional)
+   │
+   ▼
+ChatController → ChatService.sendMessage
+   │
+   ├─ conversationId omitted → create Conversation (title derived from
+   │     this message, no AI call — see "Title generation" below)
+   ├─ conversationId present → load it (org+user-owned, else 404)
+   │
+   ├─▶ ConversationMessagesRepository.create(role: USER, content: message)
+   │     — saved immediately, before retrieval/generation even start
+   │
+   ├─▶ ConversationMessagesRepository.findRecent(conversationId, 10)
+   │     — last 10 messages, oldest dropped first, includes the message
+   │       just saved above
+   │
+   ├─▶ RetrievalService.search(message, organizationId)   ← Sprint 9, reused
+   │     0 matches → deterministic "I don't know" short-circuit (no LLM call)
+   │
+   ├─▶ formatConversationHistory(history) + formatChunksForPrompt(chunks)
+   ├─▶ AiService.generateChatAnswer('chat-answer', {history, context, query}, ...)
+   │     ──▶ PromptRegistry → PromptBuilder → ModelRouter → LocalModelProvider
+   │     ──▶ parseAiChatContent → validated {answer, confidence}
+   │
+   ├─▶ ChatService assembles `sources` itself from real retrieval results
+   ├─▶ ConversationMessagesRepository.create(role: ASSISTANT, content, metadata: {sources, confidence})
+   └─▶ return {status, conversationId, messageId, answer, sources, confidence, ...}
+```
+
+`POST /chat/conversations/:id/regenerate` runs the identical
+retrieve→prompt→generate→persist pipeline (factored into one private
+`generateAndPersist` method both call — no duplicated logic between
+"send" and "regenerate"), just sourcing its `query` from the conversation's
+last message instead of a fresh request body.
+
+### Why the user message is always saved
+
+The USER message is persisted **before** retrieval or generation ever
+run — not after a successful answer. If the AI call then fails (provider
+down, malformed output), the question the user actually asked is still
+there; only the reply is missing. This is what makes "Retry" work without
+resending: the frontend's retry button calls
+`POST /chat/conversations/:id/regenerate`, which finds that dangling USER
+message (the conversation's last message, with no ASSISTANT reply after
+it) and generates the missing answer for it — the exact same code path
+used to regenerate an already-answered turn (the only difference is
+whether a stale ASSISTANT message needs deleting first). Verified live:
+after a genuine Ollama failure (`reason=invalid_response`), the
+conversation's history still showed the user's question; calling
+`regenerate` against it produced a real, correctly-grounded, context-aware
+answer, with no duplicate or orphaned messages left behind afterward.
+
+### Message persistence
+
+`Conversation` and `ConversationMessage` are exactly the two tables and
+the exact field lists the sprint brief specifies — deliberately no more:
+
+- **No embeddings** — a chat turn's relevance to future retrieval is
+  recomputed fresh via `RetrievalService` every time (the same as any
+  other RAG query), never cached as a stored vector on the message.
+- **No token counts** — this sprint doesn't add usage/cost tracking;
+  `AiService`'s existing `Logger` calls (entity + duration + outcome) are
+  the only operational telemetry, matching every other AI feature in
+  this codebase.
+- **No memory summaries** — the last 10 messages are used verbatim
+  (each clamped to 500 chars when stuffed into the prompt — see
+  `format-conversation-history.util.ts`), never compressed into a
+  running summary. Message 11 and older simply fall out of context on
+  the next turn; nothing replaces them.
+- **No `organizationId` on `ConversationMessage`** — a deliberate
+  departure from Sprint 9/10's DocumentChunk/WorkflowAction convention
+  of denormalizing the tenant column onto every child row. Here, every
+  access path to a Conversation's messages is already mediated through
+  `ConversationsService.assertOwned` resolving and org **and user**
+  -scoping the parent Conversation first — a second scoping column on
+  the message row itself would be redundant, not defense-in-depth, and
+  the brief's schema is explicit about the message's field list. See
+  `prisma/schema.prisma`'s `ConversationMessage` comment.
+- **`metadata` (Json, nullable)** carries an ASSISTANT message's
+  `sources`/`confidence` — exactly enough to redisplay a past answer's
+  citations on reload without re-running retrieval. USER/SYSTEM rows
+  leave it null.
+
+### Why a Conversation is user-private, not Organization-shared
+
+Unlike a Document (Sprint 9) or a Workflow (Sprint 10) — both visible to
+the whole Organization — a Conversation is scoped to `organizationId`
+**and** `userId` together, on every single query
+(`ConversationsRepository`'s methods all take both). Docs/02_DATABASE.md
+describes "AI Chats" as "a single conversation session between a user and
+the AI agent" — a private thread, not a shared team record, matching how
+every mainstream chat product treats conversation history. Verified live:
+a second, freshly-registered Organization's user saw zero conversations
+and got a 404 fetching the first Organization's conversation directly by
+ID — the standard cross-tenant check this codebase applies everywhere.
+(Same-Organization, different-user isolation follows from the identical
+`findById(id, organizationId, userId)` WHERE clause — verified by code
+inspection, not a live second-user test, since this Organization's seed
+data has only one member.)
+
+### Title generation
+
+A Conversation's title is derived from the first user message directly —
+**no AI call**. The sprint's own Chat Flow lists "generate title" as a
+step before "retrieve RAG context," i.e. from the raw message text alone,
+not from anything the model produces; an AI-generated title would need
+its own prompt call, doubling first-message latency for a cosmetic label
+the user can already overwrite via `PATCH /chat/conversations/:id/title`
+(rename, tested live: renaming immediately updates the sidebar).
+`generateConversationTitle` just collapses whitespace and truncates to
+~60 characters at a word boundary.
+
+### Prompt
+
+`chat-answer`'s `requiredVariables`: `history`, `context`, `query`. Same
+`{answer, confidence}`-only JSON contract as Sprint 9's `rag-answer` —
+the model is never asked for `sources`; `ChatService` attaches those
+itself from real `RetrievalService` results (`ChatSource[]`), same "never
+trust the model for citations" rule this sprint's own brief restates.
+System prompt, verbatim intent: _"You are a CRM assistant. Only answer
+using the retrieved CRM context. If the context is insufficient, say you
+don't know. Never invent information. Be concise. Always cite which
+source document(s) your answer draws from."_ `parseAiChatContent` is
+strict on `answer` (missing/empty → `invalid_response`) and permissive on
+`confidence` (defaults to `'low'`) — structurally identical to
+`parseAiRagAnswerContent`, kept as its own function so chat's parsing can
+diverge later without touching the one-shot RAG endpoint.
+
+### Retrieval integration
+
+`ChatService` calls `RetrievalService.search(message, organizationId)` —
+the exact same method, same top-5/≥0.35-similarity-floor/in-memory-cosine
+behavior Sprint 9's `RagAnswerService` uses, imported by having
+`RagModule` export `RetrievalService` and `DocumentsRepository` (previously
+unexported — nothing outside `rag/` needed them before this sprint) for
+`ChatModule` to import. **Zero retrieval logic is duplicated**: the
+query used for retrieval is always the _current_ user message alone
+(never the whole conversation history) — history informs the _prompt_
+the model reasons over, not what gets searched, keeping retrieval's
+behavior identical to the one-shot RAG endpoint regardless of how deep
+into a conversation a question is asked.
+
+### API
+
+| Endpoint                                  | Does                                                                                                                                                        |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /chat`                              | `{conversationId?, message}` → grounded answer; creates a Conversation if `conversationId` is omitted.                                                      |
+| `GET /chat/conversations`                 | Paginated list of the caller's own Conversations, most recently active first.                                                                               |
+| `GET /chat/conversations/:id`             | Full turn-by-turn history.                                                                                                                                  |
+| `DELETE /chat/conversations/:id`          | Soft-delete.                                                                                                                                                |
+| `PATCH /chat/conversations/:id/title`     | Rename.                                                                                                                                                     |
+| `POST /chat/conversations/:id/regenerate` | Re-runs generation for the last turn — replaces a stale ASSISTANT reply, or fills in a missing one after a prior failure. Never regenerates a USER message. |
+
+All six: valid access token required, Organization **and** User-scoped,
+rate-limited (own `ThrottlerModule.forRoot`, guarding the whole
+controller — `POST /chat` and `.../regenerate` are the two routes that
+trigger a real AI call).
+
+### Frontend
+
+`/chat` — a single two-pane page (`ConversationSidebar` +
+`ChatThread`), no per-conversation route (`/chat/[id]`) — conversation
+selection is local component state, not a URL param, matching the
+"keep it simple" posture of this app's other compact panels. After
+**every** send/regenerate call, the frontend re-fetches the full
+conversation from `GET /chat/conversations/:id` rather than patching
+local message state — the server's persisted history is always the
+source of truth, which is what keeps a brand-new conversation, a failed
+generation, and a regenerate all correct through one code path instead
+of three different local-state-merging branches. The one exception is a
+single optimistic USER bubble appended immediately on send, purely so
+the UI doesn't feel like it swallowed the keystroke during the 15-30s a
+real generation takes — it's discarded and replaced by the real
+persisted message on the very next re-fetch.
+
+**Design choices worth calling out:**
+
+- **No streaming, no typing animation** — explicitly out of scope this
+  sprint. A message simply appears once the request resolves, the same
+  "loading state, then result" pattern `AiSummaryCard`/`AiAssistantCard`/
+  `AiRagPanel` already use. See "Future streaming" below for what would
+  actually change to add it.
+- **Markdown only on ASSISTANT messages** — reuses `MarkdownContent`
+  (Sprint 4) as-is; USER messages render as plain, pre-wrapped text,
+  since a user's own typed question has no reason to be interpreted as
+  markdown.
+- **Rename is inline**, not a modal or a separate page — a pencil icon
+  turns the sidebar title into an `Input`; Enter commits, Escape cancels.
+- **Copy button per ASSISTANT message** (`navigator.clipboard.writeText`),
+  matching Sprint 8's `EmailDraftContent` "copy, never send" precedent —
+  chat has no "send on the user's behalf" capability either.
+- **Auto-scroll** via a bottom sentinel `<div>` and
+  `scrollIntoView({behavior:'smooth'})`, re-run whenever the message
+  count or sending state changes.
+
+### Security
+
+- Every Conversation/message access path resolves `organizationId` **and**
+  `userId` from `@CurrentUser()` — never client-supplied — and
+  `ConversationsService.assertOwned` is the one method both
+  `ConversationsService` and `ChatService` call before touching a
+  Conversation's messages, so there's exactly one place tenant+user
+  ownership is enforced, not one per route.
+- Rate-limited (see API section) — `POST /chat` and `.../regenerate` are
+  the two AI-triggering routes, same "protect the local model from being
+  hammered" posture as every other AI-triggering controller.
+- No document content, conversation content, or prompts are logged —
+  `AiService.generateChatAnswer`'s `Logger` calls carry only the
+  Conversation id, duration, and outcome, same discipline as every prior
+  AI generation method.
+- Known, accepted limitation, same as Sprint 9's RAG endpoint: prompt
+  injection via uploaded document content is not specifically defended
+  against beyond the system prompt's own instructions — a general open
+  problem for any RAG system, not new to this sprint.
+
+### Performance
+
+- Retrieval is capped at 5 chunks (Sprint 9's `TOP_K`), history at 10
+  messages, each history message clamped to 500 characters when rendered
+  into the prompt — three independent bounds keeping prompt size
+  predictable regardless of how long a conversation or an individual
+  message gets.
+- The zero-match short-circuit (no relevant chunks → skip the LLM call
+  entirely) applies identically to chat — verified live, a
+  knowledge-base-irrelevant question resolved in ~0.5s versus 15-30s for
+  a real generation.
+- Every send/regenerate does one extra `GET` round-trip on the frontend
+  (the full-conversation re-fetch) — negligible next to the AI call
+  itself, and traded deliberately for correctness (see "Frontend" above)
+  over the complexity of local-state patching.
+
+### AI-readiness explanation
+
+Chat is where this codebase's AI layer first has to hold **state across
+requests** — every earlier sprint's `AiService` call was stateless
+(summarize this record, answer this one question). `ChatService` proves
+out exactly the pieces a future agent would need without building one:
+a durable conversation record, bounded context-window management, and
+retrieval integration that doesn't care how many turns deep it's called
+from. The natural next step this sprint deliberately stops short of —
+tool calling — would slot into the _same_ `AiService.generateChatAnswer`
+call site by extending the provider `complete()` request with a `tools`
+array (see `ai/tools/` — already scaffolded, still unexecuted since
+Sprint 6) and having `ChatService` execute any returned tool call through
+the same Service layer a human-triggered request would use, never a
+private, unaudited path to the database.
+
+### Future streaming
+
+**Streaming-ready architecture, not actual streaming** — the sprint
+brief's own framing. What "ready" means concretely: `AiService.generateChatAnswer`
+already returns a discriminated `{status:'ok'|'unavailable'}` result
+shape a Server-Sent-Events or WebSocket layer could wrap without
+changing; `LocalModelProvider.complete()` calls Ollama with `stream:
+false` today (see `local-model.provider.ts`) — switching that flag and
+having the Provider yield incremental tokens instead of one completion
+is a Provider-layer change, not a rewrite of `ChatService`,
+`ConversationsService`, or anything above the AI Service boundary. The
+one real complication future streaming would need to solve: `answer`
+today is validated as a single complete JSON payload
+(`parseAiChatContent`) _after_ the full response arrives — a token-by-
+token stream can't be JSON-parsed mid-flight, so streaming would need
+either a non-JSON streaming response format for chat specifically, or
+client-side incremental Markdown rendering of a plain-text stream with
+`sources` delivered as a final trailing event once retrieval-attached
+data is available. Not built here — flagged as the concrete next design
+decision, not hand-waved.
+
+### Future agents
+
+The scope boundary section above is deliberate, not an oversight: this
+sprint is "answer questions," not "take actions." The documented,
+additive upgrade path to an agent is: (1) give `chat-answer`'s prompt
+template access to the existing `ai/tools/` registry (declared, never
+wired to a Provider call since Sprint 6), (2) have `ChatService` execute
+any tool call the model requests through the _same_ Service layer a
+human-triggered request already uses (`ActivitiesService.create`,
+`DealsService.update`, etc. — never a new, parallel write path), and (3)
+persist a `Tool Executions`-shaped record per call for auditability
+(docs/02_DATABASE.md's "AI & Agent Layer" already names this entity).
+None of that exists yet, and nothing in this sprint's schema, service
+boundaries, or prompt design would need to be redesigned to add it later
+— it would be additive, the same "the architecture accommodates future
+needs without a retrofit" posture Sprint 9's RAG layer and Sprint 10's
+Workflow schema both already demonstrate.
+
 ## Frontend pages
 
 All under `apps/web/app/`, all requiring a logged-in session except
@@ -1683,6 +2238,10 @@ All under `apps/web/app/`, all requiring a logged-in session except
 | `/settings`             | AI Status only (Sprint 6) — read-only display of the configured provider, model, streaming flag, and whether a credential is present for it (`GET /ai/health`). No AI feature, no chatbot, no playground — just the config the future ones will read. |
 | `/knowledge-base`       | Document list (search, status filter, upload button/hidden file input) with an `AiRagPanel` query section at the top and Reindex/Delete actions per row (Sprint 9).                                                                                   |
 | `/knowledge-base/[id]`  | Document details — status/chunk-count badges, Reindex/Delete, full extracted content (via `MarkdownContent`), and the raw chunk list with per-chunk section-title metadata (Sprint 9).                                                                |
+| `/automation`           | Workflow List — Test/Edit/Enable-Disable/Delete per row, condition/event/action-count badges, manual test results rendered inline (Sprint 10).                                                                                                        |
+| `/automation/new`       | Create workflow form — the sprint's "simple visual builder" (Event → Condition → Actions), via `WorkflowForm`.                                                                                                                                        |
+| `/automation/[id]/edit` | Edit form, pre-filled — same `WorkflowForm`, full-state resubmission on save.                                                                                                                                                                         |
+| `/chat`                 | AI Chat Assistant — conversation sidebar (new/rename/delete) + message thread (markdown, source cards, copy, retry, auto-scroll) (Sprint 11).                                                                                                         |
 
 `/contacts/[id]`, `/companies/[id]`, and (Sprint 5) `/deals/[id]` each
 embed a **Timeline section**
@@ -1853,6 +2412,33 @@ full-width query panel on `/knowledge-base`, just rendered with
   (`.txt`/`.md`) and a styled "Upload document" button triggering a
   hidden input covers it without a new dependency.
 
+**Design choices worth calling out (Automation, Sprint 10):**
+
+- **A plain list, not a paginated DataTable** — same reasoning as
+  `/pipelines`: an Organization hand-authors a handful of automation
+  rules, not hundreds, so the heavier list machinery built for
+  Contacts/Companies/Deals would be overkill here.
+- **The Condition field picker is a closed `Select`, never a free-text
+  key** — `WORKFLOW_CONDITION_FIELDS` in `@agentcrm/types` is the exact
+  same fixed list the backend's `evaluateWorkflowCondition` checks
+  against, so a user can never build a condition that silently never
+  matches because of a typo'd field name.
+- **Action reordering is ↑/↓ buttons, not drag-and-drop** — identical
+  choice, and identical reasoning, to Sprint 5's Pipeline Stage
+  reordering: simpler to build, and the sprint brief explicitly rules out
+  a drag-and-drop builder for Workflows too.
+- **The manual test's result renders inline on the list row**, not a
+  modal or a separate page — a test is meant to be a quick, low-friction
+  "does this actually work" check; navigating away and back would add
+  friction to the one part of this UI meant to remove it.
+- **Added a `Switch` component** (`components/ui/switch.tsx`, wrapping
+  `@base-ui/react/switch` — the same headless library `select.tsx`
+  already wraps, not a new dependency) for the Enabled/Condition toggles
+  — the first boolean-toggle UI in this app that isn't just a Button
+  (Pipelines' "Show archived" precedent), because a Workflow's Enabled
+  state is a persisted field a user flips repeatedly, not a one-off
+  filter.
+
 The access token is held in memory only (React context), never
 `localStorage` — see `apps/web/lib/auth-context.tsx`. Built with shadcn/ui
 components (Table, Select, Card, Badge) on Tailwind CSS — polished but
@@ -1869,7 +2455,9 @@ agentcrm/
 │   │   │                   activities/ (+ new, [id], [id]/edit),
 │   │   │                   deals/ (+ new, [id], [id]/edit),
 │   │   │                   pipelines/ (+ new, [id]), settings/ (AI Status — Sprint 6),
-│   │   │                   knowledge-base/ (+ [id] — Sprint 9)
+│   │   │                   knowledge-base/ (+ [id] — Sprint 9),
+│   │   │                   automation/ (+ new, [id]/edit — Sprint 10),
+│   │   │                   chat/ (Sprint 11)
 │   │   ├── components/    app-shell.tsx, data-table.tsx, pagination-controls.tsx,
 │   │   │                    contacts/contact-form.tsx, companies/company-form.tsx,
 │   │   │                    activities/ (activity-card, activity-form, activity-icon,
@@ -1881,7 +2469,10 @@ agentcrm/
 │   │   │                    ai/ (ai-summary-card.tsx — Sprint 7;
 │   │   │                      ai-assistant-card.tsx, recommendation-content.tsx,
 │   │   │                      email-draft-content.tsx — Sprint 8),
-│   │   │                    rag/ (ai-rag-panel.tsx — Sprint 9), ui/
+│   │   │                    rag/ (ai-rag-panel.tsx — Sprint 9),
+│   │   │                    automation/ (workflow-form.tsx — Sprint 10),
+│   │   │                    chat/ (conversation-sidebar.tsx, chat-thread.tsx — Sprint 11),
+│   │   │                    ui/ (+ switch.tsx — Sprint 10)
 │   │   └── lib/            api-client.ts, auth-context.tsx, format.ts (relative-time/
 │   │                         date-grouping/currency-formatting helpers)
 │   └── api/             NestJS backend
@@ -1934,6 +2525,28 @@ agentcrm/
 │           │                            rag-answer.service.ts, formatting/ (prompt-context
 │           │                            builder), DocumentsController (6 routes),
 │           │                            RagController (2 routes), its own rate limiter
+│           ├── workflows/              Automation Workflows — Sprint 10.
+│           │                            workflows.service.ts (CRUD + the
+│           │                            @OnEvent('...') handleEvent listener),
+│           │                            workflow-action-executor.service.ts
+│           │                            (CREATE_ACTIVITY/GENERATE_AI_EMAIL/
+│           │                            GENERATE_AI_NEXT_ACTION), condition-evaluator.util.ts,
+│           │                            render-template.util.ts, repositories/
+│           │                            (WorkflowsRepository), interfaces/
+│           │                            (WorkflowEventPayload), WorkflowsController
+│           │                            (8 routes, its own rate limiter — `test` can
+│           │                            trigger a real AI call, same as ai-summary's/
+│           │                            ai-sales's/rag's)
+│           ├── chat/                    AI Chat Assistant — Sprint 11.
+│           │                            chat.service.ts (sendMessage/regenerate — the
+│           │                            retrieve→prompt→generate→persist pipeline),
+│           │                            conversation.service.ts (CRUD + assertOwned),
+│           │                            repositories/ (ConversationsRepository,
+│           │                            ConversationMessagesRepository — no
+│           │                            organizationId on messages, see README),
+│           │                            formatting/ (generate-conversation-title,
+│           │                            format-conversation-history), ChatController
+│           │                            (6 routes, its own rate limiter)
 │           ├── prisma/            PrismaService/PrismaModule
 │           ├── health/             GET /health (public)
 │           └── config/              Environment validation (incl. AI_*/OLLAMA_BASE_URL)
@@ -1944,6 +2557,8 @@ agentcrm/
 │   │                       (Sprint 6), AiSummaryResponse (Sprint 7),
 │   │                       AiRecommendationResponse/AiEmailDraftResponse (Sprint 8),
 │   │                       Document/DocumentSummary/AiRagAnswerResponse (Sprint 9),
+│   │                       Workflow/WorkflowAction/WorkflowExecutionResult (Sprint 10),
+│   │                       Conversation/ConversationMessage/ChatAnswerResponse (Sprint 11),
 │   │                       pagination, etc.) — has a real build step; see note below
 │   └── ui/                Placeholder for a shared component library
 ├── prisma/
@@ -1952,7 +2567,9 @@ agentcrm/
 │   │                        Company, CompanyTag, CompanyTagAssignment, Activity,
 │   │                        ActivityAttachment, ActivityMention, Pipeline,
 │   │                        PipelineStage, Deal, DealTag, DealTagAssignment,
-│   │                        Document, DocumentChunk, DocumentQueryLog
+│   │                        Document, DocumentChunk, DocumentQueryLog,
+│   │                        Workflow, WorkflowAction,
+│   │                        Conversation, ConversationMessage
 │   ├── seed.ts               Seeds OWNER/ADMIN/MEMBER roles + base permissions
 │   └── migrations/
 ├── docker/
@@ -1997,7 +2614,7 @@ Run from the repo root:
   files before every commit ([`.husky/pre-commit`](.husky/pre-commit)).
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
   install → lint → typecheck on every push and pull request against `main`.
-- No automated tests yet (explicitly out of scope through Sprint 9) — the
+- No automated tests yet (explicitly out of scope through Sprint 11) — the
   layered architecture (Controller → Service → Repository, everything
   injected) is structured so unit tests can mock each layer's
   dependencies when they're added.

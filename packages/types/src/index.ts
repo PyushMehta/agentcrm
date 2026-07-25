@@ -15,3 +15,5 @@ export * from './organizations';
 export * from './pipelines';
 export * from './ai';
 export * from './documents';
+export * from './workflows';
+export * from './chat';

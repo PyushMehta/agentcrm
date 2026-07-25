@@ -5,6 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   CompaniesRepository,
   CompanyFilters,
@@ -18,6 +19,7 @@ import { CompanyResponseDto } from './dto/company-response.dto';
 import { PaginatedCompaniesResponseDto } from './dto/paginated-companies-response.dto';
 import { ContactsService } from '../contacts/contacts.service';
 import { PaginatedContactsResponseDto } from '../contacts/dto/paginated-contacts-response.dto';
+import type { WorkflowEventEntity } from '../workflows/interfaces/workflow-event.interface';
 
 /**
  * Owns Company business rules: duplicate-domain checking, tag resolution,
@@ -35,6 +37,11 @@ import { PaginatedContactsResponseDto } from '../contacts/dto/paginated-contacts
  * forwardRef is the standard, documented way to wire two modules that
  * legitimately depend on each other, rather than collapsing them into one
  * module or letting one Repository reach into the other's table.
+ *
+ * Sprint 10: `create` emits a `COMPANY_CREATED` workflow-trigger event via
+ * the globally injectable `EventEmitter2` — see DealsService's matching
+ * class comment for the full "why an event bus, not a direct call"
+ * reasoning.
  */
 @Injectable()
 export class CompaniesService {
@@ -43,6 +50,7 @@ export class CompaniesService {
     private readonly companyTagsRepository: CompanyTagsRepository,
     @Inject(forwardRef(() => ContactsService))
     private readonly contactsService: ContactsService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async create(
@@ -87,7 +95,9 @@ export class CompaniesService {
       tagIds: tags.map((tag) => tag.id),
     });
 
-    return CompanyResponseDto.fromEntity(company);
+    const response = CompanyResponseDto.fromEntity(company);
+    await this.emitWorkflowEvent(organizationId, createdById, response);
+    return response;
   }
 
   async findOne(
@@ -248,6 +258,31 @@ export class CompaniesService {
       throw new ConflictException(
         `A company with domain "${domain}" already exists in this organization.`,
       );
+    }
+  }
+
+  /** Never allowed to throw back into the caller — same "automation
+   * failures must never break the CRM" posture as DealsService's
+   * identically-shaped method. */
+  private async emitWorkflowEvent(
+    organizationId: string,
+    triggeredById: string,
+    company: CompanyResponseDto,
+  ): Promise<void> {
+    const entity: WorkflowEventEntity = {
+      companyId: company.id,
+      companyName: company.name,
+      companyIndustry: company.industry ?? undefined,
+    };
+    try {
+      await this.eventEmitter.emitAsync('COMPANY_CREATED', {
+        organizationId,
+        triggeredById,
+        event: 'COMPANY_CREATED',
+        entity,
+      });
+    } catch {
+      // Swallowed deliberately — see this method's doc comment.
     }
   }
 }

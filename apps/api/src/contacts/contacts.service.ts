@@ -5,6 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   ContactsRepository,
   ContactFilters,
@@ -17,6 +18,7 @@ import { QueryContactsDto } from './dto/query-contacts.dto';
 import { ContactResponseDto } from './dto/contact-response.dto';
 import { PaginatedContactsResponseDto } from './dto/paginated-contacts-response.dto';
 import { CompaniesService } from '../companies/companies.service';
+import type { WorkflowEventEntity } from '../workflows/interfaces/workflow-event.interface';
 
 /**
  * Owns Contact business rules: duplicate-email checking, tag resolution,
@@ -29,6 +31,12 @@ import { CompaniesService } from '../companies/companies.service';
  * `forwardRef(() => CompaniesService)` — see the matching note on
  * CompaniesService for why this bidirectional dependency is deliberate,
  * not accidental.
+ *
+ * Sprint 10: `create` emits a `CONTACT_CREATED` workflow-trigger event via
+ * the globally injectable `EventEmitter2`, awaited so any matching
+ * Workflow's actions finish before the request returns — see
+ * DealsService's matching class comment for the full "why an event bus,
+ * not a direct call" reasoning.
  */
 @Injectable()
 export class ContactsService {
@@ -37,6 +45,7 @@ export class ContactsService {
     private readonly tagsRepository: TagsRepository,
     @Inject(forwardRef(() => CompaniesService))
     private readonly companiesService: CompaniesService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async create(
@@ -79,7 +88,9 @@ export class ContactsService {
       tagIds: tags.map((tag) => tag.id),
     });
 
-    return ContactResponseDto.fromEntity(contact);
+    const response = ContactResponseDto.fromEntity(contact);
+    await this.emitWorkflowEvent(organizationId, createdById, response);
+    return response;
   }
 
   async findOne(
@@ -240,6 +251,36 @@ export class ContactsService {
       throw new ConflictException(
         `A contact with email "${email}" already exists in this organization.`,
       );
+    }
+  }
+
+  /** Never allowed to throw back into the caller — same "automation
+   * failures must never break the CRM" posture as DealsService's
+   * identically-shaped method. */
+  private async emitWorkflowEvent(
+    organizationId: string,
+    triggeredById: string,
+    contact: ContactResponseDto,
+  ): Promise<void> {
+    const entity: WorkflowEventEntity = {
+      contactId: contact.id,
+      contactName: `${contact.firstName} ${contact.lastName}`,
+      contactJobTitle: contact.jobTitle,
+      contactStatus: contact.status,
+      contactSource: contact.source ?? undefined,
+      companyId: contact.companyId ?? undefined,
+      companyName: contact.company?.name,
+      companyIndustry: contact.company?.industry ?? undefined,
+    };
+    try {
+      await this.eventEmitter.emitAsync('CONTACT_CREATED', {
+        organizationId,
+        triggeredById,
+        event: 'CONTACT_CREATED',
+        entity,
+      });
+    } catch {
+      // Swallowed deliberately — see this method's doc comment.
     }
   }
 }
