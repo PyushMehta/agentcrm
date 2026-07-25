@@ -12,6 +12,10 @@ import { AiProviderError } from './errors/ai-provider.error';
 import { parseAiSummaryContent } from './utils/parse-ai-summary.util';
 import { parseAiRecommendationContent } from './utils/parse-ai-recommendation.util';
 import { parseAiEmailContent } from './utils/parse-ai-email.util';
+import {
+  parseAiRagAnswerContent,
+  type ParsedAiRagAnswer,
+} from './utils/parse-ai-rag-answer.util';
 import { AI_LAYER_VERSION } from './ai.constants';
 import { AiHealthResponseDto } from './dto/ai-health-response.dto';
 
@@ -20,6 +24,25 @@ export interface AiGenerationContext {
   entityType: string;
   entityId: string;
 }
+
+/**
+ * Result of `AiService.embed()` — same graceful-degradation shape as
+ * every generation method, deliberately not exported via
+ * `@agentcrm/types`: embeddings never cross the API boundary to the
+ * frontend (see README.md "RAG Knowledge Base §Security" — "never
+ * expose raw embeddings"), so this type only needs to be known inside
+ * apps/api.
+ */
+export interface AiEmbedSuccess {
+  status: 'ok';
+  embeddings: number[][];
+  model: string;
+}
+export interface AiEmbedUnavailable {
+  status: 'unavailable';
+  message: string;
+}
+export type AiEmbedResult = AiEmbedSuccess | AiEmbedUnavailable;
 
 /**
  * The only entry point any business module is allowed to call into the
@@ -126,6 +149,81 @@ export class AiService {
       parseAiEmailContent,
       'AI draft unavailable.',
     );
+  }
+
+  /**
+   * Same contract again, `{answer, confidence}` shape (Sprint 9 — RAG
+   * Knowledge Base). Deliberately does **not** return `sources` — the
+   * caller (`RagAnswerService`) attaches those itself from real
+   * retrieval results; see `ParsedAiRagAnswer`'s doc comment for why.
+   */
+  generateRagAnswer(
+    templateId: string,
+    variables: Record<string, string>,
+    context: AiGenerationContext,
+  ): Promise<
+    | ({ status: 'ok'; generatedAt: string; model: string } & ParsedAiRagAnswer)
+    | { status: 'unavailable'; message: string }
+  > {
+    return this.generateStructured(
+      templateId,
+      variables,
+      context,
+      'rag answer',
+      parseAiRagAnswerContent,
+      'AI answer unavailable.',
+    );
+  }
+
+  /**
+   * Text → vectors (Sprint 9). Not routed through `generateStructured`
+   * — embeddings have no prompt template, no chat-completion shape, and
+   * nothing to JSON-parse, so forcing them through that machinery would
+   * add ceremony, not consistency. What *is* shared with every
+   * `generate*` method: the same "never crash" contract
+   * (`AiEmbedResult`'s `status: 'ok' | 'unavailable'`), the same
+   * `describeFailure` reason vocabulary, and the same rule that `texts`
+   * (chunk content, potentially sensitive) is never logged — only how
+   * many strings were embedded.
+   */
+  async embed(
+    texts: string[],
+    context: AiGenerationContext,
+  ): Promise<AiEmbedResult> {
+    const startedAt = Date.now();
+    try {
+      const provider = this.modelRouter.resolve();
+      if (!provider.isConfigured()) {
+        throw new AiProviderError(
+          'not_configured',
+          `${provider.name} provider has no credential/endpoint configured.`,
+        );
+      }
+
+      const response = await provider.embed({
+        input: texts,
+        model: this.config.embeddingModel,
+      });
+
+      this.logger.log(
+        `embed ok count=${texts.length} entity=${context.entityType}:${context.entityId} provider=${provider.name} durationMs=${Date.now() - startedAt}`,
+      );
+
+      return {
+        status: 'ok',
+        embeddings: response.embeddings,
+        model: response.model,
+      };
+    } catch (err) {
+      const reason = this.describeFailure(err);
+      this.logger.warn(
+        `embed unavailable count=${texts.length} entity=${context.entityType}:${context.entityId} reason=${reason} durationMs=${Date.now() - startedAt}`,
+      );
+      return {
+        status: 'unavailable',
+        message: 'Embedding generation unavailable.',
+      };
+    }
   }
 
   /**

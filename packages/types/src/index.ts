@@ -14,3 +14,4 @@ export * from './activities';
 export * from './organizations';
 export * from './pipelines';
 export * from './ai';
+export * from './documents';

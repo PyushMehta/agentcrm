@@ -65,10 +65,12 @@ model Organization {
   companies      Company[]
   companyTags    CompanyTag[]
   activities     Activity[]
-  pipelines      Pipeline[]
-  pipelineStages PipelineStage[]
-  deals          Deal[]
-  dealTags       DealTag[]
+  pipelines         Pipeline[]
+  pipelineStages    PipelineStage[]
+  deals             Deal[]
+  dealTags          DealTag[]
+  documents         Document[]
+  documentQueryLogs DocumentQueryLog[]
 
   @@map("organizations")
 }
@@ -102,6 +104,8 @@ model User {
   createdDeals          Deal[]               @relation("DealCreatedBy")
   ownedDeals            Deal[]               @relation("DealOwner")
   createdDealTags       DealTag[]
+  uploadedDocuments     Document[]
+  documentQueries       DocumentQueryLog[]
 
   @@map("users")
 }
@@ -957,4 +961,123 @@ model DealTagAssignment {
   @@id([dealId, tagId])
   @@index([tagId])
   @@map("deal_tag_assignments")
+}
+
+// ---------------------------------------------------------------------------
+// Document — one uploaded knowledge-base file per Organization (Sprint 9,
+// RAG Knowledge Base). `content` holds the full extracted plain text — the
+// single source of truth chunking/embedding is (re)generated from, so the
+// original upload's raw bytes never need to be kept once text has been
+// extracted (see DocumentIngestionService). Status transitions
+// (PENDING → PROCESSING → READY/FAILED) all happen synchronously within
+// one upload/reindex request — there is no background job runner in this
+// codebase (deliberately excluded, see README.md "RAG Knowledge Base"),
+// so the field exists to record the outcome, not to coordinate async work.
+// ---------------------------------------------------------------------------
+model Document {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+  uploadedById   String @map("uploaded_by_id")
+
+  title         String
+  fileName      String         @map("file_name")
+  mimeType      String         @map("mime_type")
+  fileSizeBytes Int            @map("file_size_bytes")
+  content       String         @db.Text
+  status        DocumentStatus @default(PENDING)
+  chunkCount    Int            @default(0) @map("chunk_count")
+  errorMessage  String?        @map("error_message")
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  organization Organization    @relation(fields: [organizationId], references: [id])
+  uploadedBy   User            @relation(fields: [uploadedById], references: [id])
+  chunks       DocumentChunk[]
+
+  @@index([organizationId, status])
+  @@map("documents")
+}
+
+enum DocumentStatus {
+  PENDING
+  PROCESSING
+  READY
+  FAILED
+}
+
+// ---------------------------------------------------------------------------
+// DocumentChunk — one retrievable slice of a Document's content, with its
+// own embedding vector. `organizationId` is denormalized directly onto the
+// chunk (one hop from Document) — same direct-scoped-lookup pattern as
+// PipelineStage carrying its own organizationId (Sprint 5) — so
+// RetrievalService's per-query similarity scan never needs a join to
+// enforce tenant isolation.
+//
+// `embedding Float[]` instead of a pgvector `vector` column — see
+// README.md "RAG Knowledge Base §Why not pgvector" for the full trade-off;
+// short version: adding the pgvector extension would mean swapping this
+// project's base Postgres image (docker-compose.yml's plain
+// `postgres:16-alpine`) for every existing contributor, and at the scale a
+// per-Organization knowledge base actually reaches, in-memory cosine
+// similarity over a plain float array is simpler, needs no new
+// infrastructure, and is fast enough.
+// ---------------------------------------------------------------------------
+model DocumentChunk {
+  id             String @id @default(uuid())
+  documentId     String @map("document_id")
+  organizationId String @map("organization_id")
+
+  chunkIndex     Int    @map("chunk_index")
+  content        String @db.Text
+  metadata       Json?
+  embedding      Float[]
+  embeddingModel String @map("embedding_model")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, chunkIndex])
+  @@index([organizationId])
+  @@map("document_chunks")
+}
+
+// ---------------------------------------------------------------------------
+// DocumentQueryLog — one row per answered RAG query (Sprint 9). Unlike
+// Sprints 7-8's AI summaries/recommendations (deliberately never
+// persisted — see README.md "AI Summaries §Database"), a RAG answer's
+// sources are worth keeping: `GET /rag/sources/:queryId` needs a persisted
+// id to look them up by, and a knowledge-base Q&A is closer to a CRM
+// record worth an audit trail than a disposable status digest.
+// ---------------------------------------------------------------------------
+model DocumentQueryLog {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+  askedById      String @map("asked_by_id")
+
+  query      String        @db.Text
+  answer     String        @db.Text
+  confidence RagConfidence
+  // The exact AiRagSource[] shown to the user at answer time (documentId,
+  // title, chunkPreview, score) — stored as-is so GET /rag/sources/:queryId
+  // (optional endpoint) can return it directly, with the original scores,
+  // instead of re-deriving an approximation from chunk ids alone.
+  sources    Json
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  askedBy      User         @relation(fields: [askedById], references: [id])
+
+  @@index([organizationId, createdAt])
+  @@map("document_query_logs")
+}
+
+enum RagConfidence {
+  HIGH
+  MEDIUM
+  LOW
 }

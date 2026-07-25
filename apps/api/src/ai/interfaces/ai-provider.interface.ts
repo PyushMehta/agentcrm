@@ -73,6 +73,18 @@ export interface AICompletionChunk {
   finishReason: AICompletionFinishReason | null;
 }
 
+export interface AIEmbeddingRequest {
+  /** Batched — one call embeds every chunk of a document at once where possible (see LocalModelProvider.embed). */
+  input: string[];
+  model: string;
+}
+
+export interface AIEmbeddingResponse {
+  /** `embeddings[i]` corresponds to `input[i]` — order preserved. */
+  embeddings: number[][];
+  model: string;
+}
+
 /**
  * The provider abstraction boundary. No business module, Service, or
  * controller anywhere in this codebase is permitted to import an LLM
@@ -104,4 +116,14 @@ export interface AIProvider {
    * codebase yet.
    */
   complete(request: AICompletionRequest): Promise<AICompletionResponse>;
+
+  /**
+   * Text → vector, for RAG (Sprint 9). Reserved since Sprint 6
+   * (`AiConfigService.embeddingModel`) and finally implemented here —
+   * this is docs/04_ARCHITECTURE.md §7's "embeddings ... routed through
+   * the same Provider abstraction as any other model call" promise kept.
+   * Same placeholder posture as `complete()`: real in `LocalModelProvider`
+   * only, `NotImplementedException` everywhere else via `BaseAiProvider`.
+   */
+  embed(request: AIEmbeddingRequest): Promise<AIEmbeddingResponse>;
 }

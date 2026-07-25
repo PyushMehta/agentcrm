@@ -12,6 +12,7 @@ const NAV_LINKS = [
   { href: '/companies', label: 'Companies' },
   { href: '/deals', label: 'Deals' },
   { href: '/activities', label: 'Activities' },
+  { href: '/knowledge-base', label: 'Knowledge Base' },
   { href: '/settings', label: 'Settings' },
 ];
 

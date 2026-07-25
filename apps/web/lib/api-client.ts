@@ -3,6 +3,8 @@ import type {
   ActivitiesQueryParams,
   AiEmailDraftResponse,
   AiHealthResponse,
+  AiRagAnswerResponse,
+  AiRagSource,
   AiRecommendationResponse,
   AiSummaryResponse,
   BoardQueryParams,
@@ -18,6 +20,10 @@ import type {
   CreateStageInput,
   Deal,
   DealsQueryParams,
+  Document,
+  DocumentChunkPreview,
+  DocumentsQueryParams,
+  DocumentSummary,
   MoveDealInput,
   OrganizationMember,
   PaginatedResult,
@@ -25,6 +31,7 @@ import type {
   PipelineBoard,
   PipelinesQueryParams,
   PipelineStage,
+  RagQueryInput,
   TimelineQueryParams,
   UpdateActivityInput,
   UpdateCompanyInput,
@@ -667,4 +674,102 @@ export function getContactFollowUpEmail(
   contactId: string,
 ): Promise<AiEmailDraftResponse> {
   return apiFetch(`/ai/sales/contacts/${contactId}/email`, { accessToken });
+}
+
+// --- RAG Knowledge Base (Sprint 9) --------------------------------------
+
+function buildDocumentsQueryString(params: DocumentsQueryParams): string {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.limit) search.set('limit', String(params.limit));
+  if (params.search) search.set('search', params.search);
+  if (params.status) search.set('status', params.status);
+  const qs = search.toString();
+  return qs ? `?${qs}` : '';
+}
+
+/**
+ * The one endpoint that isn't JSON in, JSON out — `multipart/form-data`
+ * doesn't go through `apiFetch` because a browser needs to set the
+ * request's `Content-Type` (with its multipart boundary) itself; setting
+ * it manually here would break the upload.
+ */
+export async function uploadDocument(
+  accessToken: string,
+  file: File,
+): Promise<Document> {
+  const formData = new FormData();
+  formData.append('file', file);
+
+  const response = await fetch(`${API_URL}/documents/upload`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { Authorization: `Bearer ${accessToken}` },
+    body: formData,
+  });
+
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message =
+      payload && typeof payload === 'object' && 'message' in payload
+        ? extractMessage((payload as { message: unknown }).message)
+        : `Request failed with status ${response.status}`;
+    throw new ApiError(response.status, message);
+  }
+  return payload as Document;
+}
+
+export function listDocuments(
+  accessToken: string,
+  params: DocumentsQueryParams,
+): Promise<PaginatedResult<DocumentSummary>> {
+  return apiFetch(`/documents${buildDocumentsQueryString(params)}`, {
+    accessToken,
+  });
+}
+
+export function getDocument(
+  accessToken: string,
+  id: string,
+): Promise<Document> {
+  return apiFetch(`/documents/${id}`, { accessToken });
+}
+
+export function deleteDocument(accessToken: string, id: string): Promise<void> {
+  return apiFetch(`/documents/${id}`, { method: 'DELETE', accessToken });
+}
+
+export function reindexDocument(
+  accessToken: string,
+  id: string,
+): Promise<Document> {
+  return apiFetch(`/documents/${id}/reindex`, { method: 'POST', accessToken });
+}
+
+export function getDocumentChunks(
+  accessToken: string,
+  id: string,
+  params: { page?: number; limit?: number } = {},
+): Promise<PaginatedResult<DocumentChunkPreview>> {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.limit) search.set('limit', String(params.limit));
+  const qs = search.toString();
+  return apiFetch(`/documents/${id}/chunks${qs ? `?${qs}` : ''}`, {
+    accessToken,
+  });
+}
+
+export function ragQuery(
+  accessToken: string,
+  input: RagQueryInput,
+): Promise<AiRagAnswerResponse> {
+  return apiFetch('/rag/query', { method: 'POST', body: input, accessToken });
+}
+
+export function getRagSources(
+  accessToken: string,
+  queryId: string,
+): Promise<AiRagSource[]> {
+  return apiFetch(`/rag/sources/${queryId}`, { accessToken });
 }

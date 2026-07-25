@@ -20,6 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable, type DataTableColumn } from '@/components/data-table';
 import { EntityTimeline } from '@/components/activities/entity-timeline';
 import { AiSummaryCard } from '@/components/ai/ai-summary-card';
+import { AiRagPanel } from '@/components/rag/ai-rag-panel';
 
 export default function CompanyDetailsPage({
   params,
@@ -231,6 +232,10 @@ export default function CompanyDetailsPage({
                 entityId={id}
                 fetchSummary={getCompanySummary}
               />
+            )}
+
+            {session && (
+              <AiRagPanel accessToken={session.accessToken} compact />
             )}
 
             {session && (

@@ -2,28 +2,30 @@
 
 An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 
-> **Status:** Sprint 8 — AI Sales Assistant. Multi-tenant auth (Sprint 1),
+> **Status:** Sprint 9 — RAG Knowledge Base. Multi-tenant auth (Sprint 1),
 > Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3), Activities &
 > Timeline (Sprint 4), a full sales pipeline with Kanban board (Sprint
 > 5), the AI provider/prompt/tool architecture (Sprint 6), structured AI
-> Summaries for every record type (Sprint 7), and now AI-assisted sales
-> recommendations: **Next Best Action**, **Sales Coaching**, **Risk
-> Analysis**, and a **Follow-up Suggestion** for any Deal, plus a
-> **Draft Follow-up Email** for any Contact — each a structured,
-> validated JSON response rendered as an "AI Sales Assistant" card.
-> Same provider as Sprint 7 (`LocalModelProvider` → a locally-running
-> Ollama server running Qwen3 4B, no paid API, no API key) and the exact
-> same generation chain, extended rather than duplicated: `AiService`
-> gained two sibling methods (`generateRecommendation`,
-> `generateEmailDraft`) alongside Sprint 7's `generateSummary`, all
-> three sharing one internal implementation. **Still no chat, agents,
-> LangGraph, tool execution, RAG, embeddings, memory, streaming, or
-> background jobs** — five more prompts through the same
-> Controller → Business-layer Service → AiService → PromptRegistry →
-> PromptBuilder → ModelRouter → Provider chain Sprint 7 established, not
-> a new architecture. See [AI Sales Assistant](#ai-sales-assistant)
-> below and [`docs/`](docs/) for product and architecture documentation,
-> starting with [`docs/01_PRD.md`](docs/01_PRD.md).
+> Summaries (Sprint 7), AI-assisted sales recommendations (Sprint 8),
+> and now a real, persistent knowledge base: upload a `.txt`/`.md`
+> document, it's chunked and embedded locally, and questions get
+> answered **grounded strictly in retrieved excerpts** — with cited
+> sources, a similarity score per source, and an honest "I don't know"
+> when nothing relevant is on file, never a fabricated answer. This is
+> the first sprint where the AI layer generates from _retrieved_
+> content instead of only structured CRM records, and the first sprint
+> to persist anything AI-related at all (Sprints 7–8's summaries and
+> recommendations are deliberately never stored — see
+> [AI Summaries §Database](#ai-summaries)). Embeddings run locally too:
+> `LocalModelProvider` gained a real `embed()` alongside its existing
+> `complete()`, calling Ollama's `all-minilm` model (45MB, 384-dim
+> vectors) — still no paid API, no API key, same provider abstraction
+> Sprint 6 established, extended rather than redesigned.
+> **Still no chat, agents, LangGraph, tool execution, background jobs,
+> WebSockets, or streaming** — see
+> [RAG Knowledge Base](#rag-knowledge-base) below and [`docs/`](docs/)
+> for product and architecture documentation, starting with
+> [`docs/01_PRD.md`](docs/01_PRD.md).
 
 ## Stack
 
@@ -794,13 +796,23 @@ ToolRegistryService                             ← declarative tool catalog
 ### Provider abstraction
 
 `AIProvider` (`interfaces/ai-provider.interface.ts`) declares `name`,
-`isConfigured()`, and `complete(request)`. Four classes implement it —
-`OpenAiProvider`, `ClaudeProvider`, `GeminiProvider`, `LocalModelProvider`
-— all registered in `AiModule` regardless of which is active.
+`isConfigured()`, `complete(request)`, and — since Sprint 9 —
+`embed(request)`. Four classes implement it — `OpenAiProvider`,
+`ClaudeProvider`, `GeminiProvider`, `LocalModelProvider` — all
+registered in `AiModule` regardless of which is active.
 `ModelRouterService.resolve()` picks one by reading
 `AiConfigService.provider` (from `AI_PROVIDER`), so **switching providers
 is a `.env` change, never a code change** — no call site anywhere
 branches on provider name.
+
+`embed()` is the interface's first change since Sprint 6 shipped it —
+added the same way `complete()`'s `responseFormat` field was added in
+Sprint 7 (an additive extension, not a redesign) and specifically to
+keep a promise this README made back in Sprint 6:
+[AI Architecture §Designing for what's not built yet](#ai-architecture)
+said "embeddings would go through the same `AIProvider` boundary as any
+other model call" before there was any RAG feature to prove it. Sprint
+9 is that feature — see [RAG Knowledge Base](#rag-knowledge-base) below.
 
 As of Sprint 7, **`LocalModelProvider` is the one real implementation**
 — it talks to a locally-running [Ollama](https://ollama.com) server over
@@ -939,12 +951,15 @@ today by a table nothing writes to.
   it's an implementation detail of how a given provider fulfills
   `complete()`/`completeStream()`, swappable exactly like the model
   vendor itself.
-- **RAG** — retrieval would sit in front of `PromptBuilderService`
-  (injecting retrieved chunks as extra prompt variables) and embeddings
-  would go through the same `AIProvider` boundary as any other model
-  call (`AI_EMBEDDING_MODEL` is already reserved in config) — RAG is not
-  a parallel pipeline outside this architecture, it's the AI Service
-  being handed context before it calls a Provider.
+- ~~**RAG**~~ — **built, Sprint 9.** See
+  [RAG Knowledge Base](#rag-knowledge-base) below — retrieval sits in
+  front of `PromptBuilderService` exactly as predicted here (a
+  `RetrievalService` result becomes the `{{context}}` prompt variable),
+  and embeddings go through the same `AIProvider` boundary as any other
+  model call, via the new `embed()` method above. Left this bullet in
+  place, struck through, rather than deleting it — it's a record that
+  the architecture was actually designed for this before it existed,
+  not retrofitted.
 - **Function/tool calling** — `AICompletionRequest.tools` and
   `AIToolCall` already exist in the provider contract; `ToolRegistryService`
   already has the catalog. What's missing is an executor that validates
@@ -1330,6 +1345,314 @@ recommendations and email drafts are computed fresh per request and
 never persisted; there is no "past recommendations" feature to back
 with a table.
 
+## RAG Knowledge Base
+
+Sprint 9. Every AI feature before this one worked over structured CRM
+records — a Deal, a Contact, a Pipeline — data the app already knew the
+exact shape of. This sprint answers questions from **unstructured
+uploaded documents** instead: retrieve the most relevant excerpts first,
+then generate an answer grounded strictly in them. It's also the first
+sprint to persist anything AI-touched at all — Sprints 7–8 deliberately
+never store a summary or recommendation (see
+[AI Summaries §Database](#ai-summaries)); a Document and its chunks are
+real, durable CRM data, closer in kind to a Contact than to a generated
+status digest.
+
+```
+User query
+   │
+   ▼
+RagController (POST /rag/query — one line)
+   │
+   ▼
+RagAnswerService                       ← the only class touching both of the next two
+   │
+   ├──▶ RetrievalService.search(query, organizationId, documentIds?)
+   │        │
+   │        ├──▶ EmbeddingService.embedTexts([query]) ──▶ AiService.embed(...)
+   │        │        ──▶ ModelRouterService.resolve() ──▶ LocalModelProvider.embed()
+   │        │        ──▶ Ollama /api/embed (all-minilm)          → query vector
+   │        │
+   │        └──▶ DocumentChunksRepository.findAllEmbeddedForOrganization(...)
+   │                 → in-memory cosine similarity, sorted, top-5, ≥0.35 score
+   │
+   │   0 matches? → deterministic "not found" answer, no model call at all
+   │
+   ├──▶ formatChunksForPrompt(chunks) → the `{{context}}` prompt variable
+   ├──▶ AiService.generateRagAnswer('rag-answer', {query, context}, ...)
+   │        ──▶ PromptRegistry → PromptBuilder → ModelRouter → LocalModelProvider
+   │        ──▶ parseAiRagAnswerContent → validated {answer, confidence}
+   │
+   ├──▶ buildSources(chunks) → real DocumentId/title/preview/score — never from the model
+   └──▶ DocumentQueryLogsRepository.create(...) → persisted, gives the answer a real queryId
+```
+
+Never bypassed: `RagAnswerService` cannot reach `ModelRouterService` or
+any `AIProvider` directly — the only AI-layer class it knows about is
+`AiService`, the same invariant every AI-touching business service in
+this codebase holds since Sprint 7.
+
+### Why the model doesn't output its own sources
+
+The brief's example response shape includes `sources` inside the AI's
+own JSON output. This implementation deliberately does **not** ask the
+model for that — `rag-answer`'s prompt template only requests
+`{answer, confidence}`. Asking an LLM to echo back exact document IDs
+and similarity scores is a hallucination risk with no upside: the
+retrieval step already _has_ the real `documentId`, real `title`, and
+real cosine-similarity `score` for every chunk it selected, computed
+deterministically before the model was ever called. `RagAnswerService`
+attaches `sources` itself, in code, from that real data. The result
+matches the brief's exact `{answer, sources[], confidence}` shape on
+the wire — it's just assembled by `RagAnswerService`, never trusted to
+the model. This is also why a **zero-match query never calls the model
+at all**: if retrieval found nothing, no `sources` can exist, and no
+generation could be grounded — the deterministic "I couldn't find any
+relevant information" answer is both more honest and skips 15-30
+seconds of local inference for a question that can't be answered.
+
+### Chunking
+
+`ChunkingService` (`apps/api/src/rag/chunking.service.ts`) is pure text
+→ chunks — no DB, no AI calls, testable in isolation. Two passes:
+
+1. **Pack** — split on blank lines into paragraphs, greedily pack them
+   into ~1000-character chunks (a single paragraph larger than that is
+   hard-sliced on its own), tracking the most recent Markdown heading
+   (`# `/`## `/etc.) as each chunk's `sectionTitle` metadata.
+2. **Overlap** — stitch the last ~150 characters of each chunk onto the
+   front of the next, so a sentence that landed right on a chunk
+   boundary still has surrounding context in at least one retrieved chunk.
+
+`chunkIndex` is preserved (used for ordering and the `(documentId,
+chunkIndex)` unique constraint); `metadata` currently carries
+`sectionTitle` only — page numbers were deliberately not fabricated
+(see "What's not supported" below, no PDF parser exists to produce a
+real one).
+
+### Embedding
+
+`EmbeddingService` is a thin, named seam to `AiService.embed()` — not
+routed through `PromptRegistry`/`PromptBuilder` (embeddings have no
+prompt template, nothing to render). `AiService.embed()` itself isn't
+routed through the shared `generateStructured<T>` helper either
+(introduced in Sprint 8) for the same reason: that helper's whole job is
+"render a template, call `complete()`, parse JSON," none of which
+applies to a text-in/vectors-out call. What _is_ shared: the same
+`status: 'ok' | 'unavailable'` graceful-degradation contract, the same
+`describeFailure` reason vocabulary, and the same "never log the actual
+content" discipline (`AiService.embed` logs a chunk **count**, never
+chunk text).
+
+`LocalModelProvider.embed()` calls Ollama's `/api/embed` (not the older
+`/api/embeddings`) — verified against a live server before wiring it in:
+it accepts a **batch** (`input: string[]`) in one HTTP request and
+returns one 384-dimension vector per input, in order. This is what lets
+`DocumentIngestionService` embed every chunk of a document in a single
+round trip instead of one Ollama call per chunk — meaningfully faster
+for anything beyond a one-chunk document. Retries live in
+`LocalModelProvider` (shared `withRetry` helper, also now used by
+`complete()`), same "closest to the failure" placement as everywhere else.
+
+**Model:** `all-minilm` (45MB via Ollama) — chosen the same way
+`qwen3:4b` was in Sprint 7: it runs comfortably on an 8GB-RAM machine.
+`AI_EMBEDDING_MODEL` (reserved, unused, since Sprint 6) is now the real
+config knob — default changed from a placeholder OpenAI model name to
+`all-minilm` in this sprint.
+
+```bash
+# One-time setup, alongside the qwen3:4b pull from Sprint 7
+ollama pull all-minilm
+```
+
+### Retrieval — and why not pgvector
+
+`RetrievalService` embeds the query once, then scores **every**
+candidate chunk for the Organization via in-memory cosine similarity,
+sorts, and returns the top 5 above a 0.35 similarity floor. Chunks are
+fetched with `DocumentChunk.organizationId` (denormalized directly onto
+the chunk — see schema.prisma's comment — same direct-scoped-lookup
+pattern `PipelineStage` used in Sprint 5) so the scan is tenant-isolated
+without a join.
+
+**Why not pgvector**, given the brief explicitly allowed either choice:
+this project's `docker-compose.yml` runs plain `postgres:16-alpine`
+(Sprint 0). Adopting pgvector would mean swapping the base Postgres
+image for every existing contributor, adding `CREATE EXTENSION vector`
+to a migration, and writing raw-SQL `$queryRaw` calls for the `<=>`
+operator (Prisma has no first-class pgvector support — it would need an
+`Unsupported("vector(384)")` column type and hand-written SQL for every
+similarity query). That's real, permanent infrastructure weight for a
+starter kit whose explicit goals are simplicity and forkability. At the
+scale a **per-Organization** knowledge base actually reaches — tens to
+low hundreds of documents, each a few hundred chunks at most — scoring
+every candidate in JavaScript is sub-millisecond and负担-free; the
+15-30 second local-model generation call that follows dwarfs it
+completely. **The honest trade-off:** this doesn't scale to a
+shared-across-organizations or many-thousands-of-chunks corpus. If a
+fork's usage pattern gets there, the natural upgrade path is exactly
+what was avoided here — add the pgvector extension, replace
+`DocumentChunk.embedding Float[]` with a real `vector` column, and
+replace `RetrievalService`'s in-memory scan with a `$queryRaw`
+`ORDER BY embedding <=> $1 LIMIT 5` — nothing about `AiService`,
+`RagAnswerService`, or any prompt template would need to change, since
+retrieval is already isolated behind `RetrievalService`'s interface.
+
+### Structured output
+
+`rag-answer`'s prompt template asks for exactly:
+
+```json
+{
+  "answer": "string, 1-5 sentences, grounded only in the given context",
+  "confidence": "high | medium | low"
+}
+```
+
+`parseAiRagAnswerContent` is strict on `answer` (missing/empty →
+`invalid_response`, same "never trust model responses" policy as every
+other `parse-ai-*` validator) and permissive on `confidence` (an
+invalid/missing value defaults to `'low'` rather than rejecting an
+otherwise-good answer — the safe direction to default a confidence
+score, not a shortcut). `RagAnswerService` then attaches `sources`
+(never from the model — see above) to produce the final response the
+frontend sees:
+
+```json
+{
+  "status": "ok",
+  "answer": "Full-time employees accrue 15 days of paid vacation per year.",
+  "sources": [
+    {
+      "documentId": "...",
+      "title": "HR Policies",
+      "chunkPreview": "...",
+      "score": 0.812
+    }
+  ],
+  "confidence": "high",
+  "queryId": "…",
+  "generatedAt": "…",
+  "model": "qwen3:4b"
+}
+```
+
+### API
+
+| Endpoint                      | Does                                                                                                                         |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `POST /documents/upload`      | Upload a `.txt`/`.md` file (multipart). Validated, chunked, embedded, and indexed synchronously before the response returns. |
+| `GET /documents`              | Paginated list, searchable by title/file name, filterable by status.                                                         |
+| `GET /documents/:id`          | Full document, including extracted `content`.                                                                                |
+| `GET /documents/:id/chunks`   | Paginated chunk list — never includes raw `embedding` vectors.                                                               |
+| `DELETE /documents/:id`       | Soft-deletes the Document, hard-deletes its chunks.                                                                          |
+| `POST /documents/:id/reindex` | Re-chunks and re-embeds from the already-stored `content` — no re-upload needed.                                             |
+| `POST /rag/query`             | `{query, documentIds?}` → a grounded, structured answer (see above).                                                         |
+| `GET /rag/sources/:queryId`   | Re-fetches a past query's exact sources from its persisted `DocumentQueryLog`.                                               |
+
+All eight: valid access token required, Organization-scoped, rate-limited
+(`@nestjs/throttler`, 20 requests/minute/IP, `RagModule`'s own
+`ThrottlerModule.forRoot` — a third, separate limiter from
+`ai-summary`'s and `ai-sales`'s).
+
+```bash
+curl -X POST http://localhost:4000/documents/upload \
+  -H "Authorization: Bearer $TOKEN" -F "file=@policy.md"
+
+curl -X POST http://localhost:4000/rag/query \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"query":"How many vacation days do full-time employees get?"}'
+```
+
+### Re-indexing
+
+`POST /documents/:id/reindex` calls the exact same
+`DocumentIngestionService.ingest()` that `upload` does — wipe existing
+chunks, re-chunk `content`, re-embed, re-persist. Nothing about the
+original file needs to be kept for this to work, because the full
+extracted text already lives on `Document.content` (see "Why
+synchronous ingestion" below); reindexing exists for the case where the
+_rules_ for turning that text into chunks/vectors change (a different
+`AI_EMBEDDING_MODEL`, a future chunking-strategy tweak) without the
+underlying document having changed at all.
+
+### Why synchronous ingestion
+
+No background job runs this sprint (deliberately excluded). Upload and
+reindex both do chunk → embed → persist **inside the HTTP request**,
+which is why `DocumentsService` caps uploads at 2MB / 200,000 extracted
+characters — small enough that even a worst-case document's embedding
+batch finishes in well under a request timeout on modest hardware.
+`Document.status` (`PENDING → PROCESSING → READY`/`FAILED`) still
+exists and is meaningful even though nothing here is actually
+asynchronous relative to the caller — it's what a future background-job
+version of this same flow would set at each stage, and what the
+frontend already reads today.
+
+### What's not supported
+
+Text formats only — `.txt`, `.md`, `.markdown`. No PDF or DOCX parser
+exists in this codebase, and pulling one in just for this sprint would
+trade "keep it simple and stable" for a new, failure-prone dependency.
+This is a deliberate, documented scope cut, not an oversight — the
+natural extension point is `DocumentsService.decodeText`, where a
+PDF/DOCX buffer would be run through an extraction library before
+chunking begins; nothing else in the pipeline (chunking, embedding,
+retrieval, generation) would need to change.
+
+### Security
+
+- **Every document, chunk, and query log is Organization-scoped** —
+  `DocumentChunk.organizationId` is denormalized directly onto the
+  chunk specifically so retrieval never needs a join to stay
+  tenant-isolated (see "Retrieval" above); every repository method
+  takes `organizationId` explicitly, same rule as every table in this
+  codebase since Sprint 2.
+- **`organizationId` never comes from the client** — every route reads
+  it from `@CurrentUser()` (the verified access token), never a request
+  body or query param, same as every other endpoint in this app.
+- **Raw embeddings never cross the API boundary.** `DocumentChunkResponseDto`
+  has no `embedding` field; nothing in `apps/web` ever requests or
+  stores a vector.
+- **No document content is ever logged.** `AiService.embed`/
+  `generateRagAnswer` log entity id, chunk/query counts, and outcome
+  only — never chunk text, never the question asked, never the answer.
+- **Rate-limited** — see API section above.
+- **Safe file handling** — `multer`'s `memoryStorage()`, never
+  `diskStorage()` (nothing is ever written to disk, so there's nothing
+  a missing cleanup job could leave behind); extension allowlist
+  checked server-side (never the client-supplied MIME type, which is
+  trivially spoofable); decoded text validated as real UTF-8 (a high
+  ratio of replacement characters is rejected) before it's stored or
+  chunked.
+- **Known, accepted limitation: prompt injection via document content.**
+  A malicious `.txt`/`.md` upload could contain text instructing the
+  model to ignore its system prompt. `rag-answer`'s system prompt
+  constrains the model to the given context and forbids inventing
+  facts, but does not attempt to sanitize adversarial instructions
+  _within_ that context — the same limitation any RAG system has until
+  a dedicated defense (input classification, output verification) is
+  added. Documented here rather than silently left unaddressed.
+
+### Performance
+
+- **Chunk count and size are bounded** — ~1000 chars/chunk (see
+  Chunking above), and upload size is capped at 200,000 extracted
+  characters, which indirectly caps chunk count per document.
+- **Retrieval returns only the top 5 chunks** above a similarity floor
+  — bounds both the prompt size handed to the model and the amount of
+  irrelevant context it has to reason past.
+- **Zero-match queries skip the model entirely** (see "Why the model
+  doesn't output its own sources" above) — the cheapest possible
+  answer to "nothing relevant exists" is not calling a 4B-parameter
+  model to say so.
+- **Embeddings are batched** — one Ollama call ingests every chunk of a
+  document, not one call per chunk (see Embedding above).
+- **Chunk content is truncated when stuffed into a prompt**
+  (`format-rag-context.util.ts`, 800 chars/chunk) independently of how
+  large a stored chunk actually is, keeping total prompt size
+  predictable regardless of `ChunkingService`'s own limits.
+
 ## Frontend pages
 
 All under `apps/web/app/`, all requiring a logged-in session except
@@ -1358,6 +1681,8 @@ All under `apps/web/app/`, all requiring a logged-in session except
 | `/pipelines/new`        | Create pipeline form (name + description only — Stages are auto-seeded).                                                                                                                                                                              |
 | `/pipelines/[id]`       | Pipeline Settings — rename/archive the Pipeline; add, rename, delete, and reorder (↑/↓ buttons) its Stages.                                                                                                                                           |
 | `/settings`             | AI Status only (Sprint 6) — read-only display of the configured provider, model, streaming flag, and whether a credential is present for it (`GET /ai/health`). No AI feature, no chatbot, no playground — just the config the future ones will read. |
+| `/knowledge-base`       | Document list (search, status filter, upload button/hidden file input) with an `AiRagPanel` query section at the top and Reindex/Delete actions per row (Sprint 9).                                                                                   |
+| `/knowledge-base/[id]`  | Document details — status/chunk-count badges, Reindex/Delete, full extracted content (via `MarkdownContent`), and the raw chunk list with per-chunk section-title metadata (Sprint 9).                                                                |
 
 `/contacts/[id]`, `/companies/[id]`, and (Sprint 5) `/deals/[id]` each
 embed a **Timeline section**
@@ -1374,6 +1699,12 @@ Summary card** (`components/ai/ai-summary-card.tsx`) — one generic
 component, parameterized by which `GET /ai/summaries/*` function to
 call, so all five pages share the same loading/error/success UI rather
 than five near-identical copies. See "Design choices" below.
+
+(Sprint 9) `/companies/[id]` also embeds a compact
+**`AiRagPanel`** (`components/rag/ai-rag-panel.tsx`) right below its
+AI Summary card — the same reusable component that powers the
+full-width query panel on `/knowledge-base`, just rendered with
+`compact` set.
 
 **Design choices worth calling out (Activities, Sprint 4):**
 
@@ -1500,6 +1831,28 @@ than five near-identical copies. See "Design choices" below.
   [`docs/01_PRD.md`](docs/01_PRD.md) FR-8/FR-15, an AI-drafted email is
   reviewed and sent by a human, not the system.
 
+**Design choices worth calling out (RAG frontend, Sprint 9):**
+
+- **Click-to-ask, not fetch-on-mount** — same reasoning as
+  `AiAssistantCard` (Sprint 8): a query always costs a real embedding
+  call plus, usually, a full local generation, so `AiRagPanel` never
+  fires on page load, only on explicit submit.
+- **One component, two contexts** — `AiRagPanel` takes an optional
+  `documentIds?` (currently unused by the Knowledge Base page's
+  org-wide search, reserved for a future document-scoped "ask this
+  document" mode without a new component) and a `compact?` boolean
+  (used on the Company page embed, mainly trims the success-state
+  layout so it doesn't dominate an already busy detail page).
+- **Sources render as cards with a similarity score, not a plain
+  citation list** — each source shows the document title, a truncated
+  content preview, and its score, so a user can judge for themselves
+  whether the retrieved passage actually justifies the answer, rather
+  than trusting the confidence label alone.
+- **Upload via a hidden native `<input type="file">`**, not a
+  drag-and-drop dropzone library — the sprint's file set is small
+  (`.txt`/`.md`) and a styled "Upload document" button triggering a
+  hidden input covers it without a new dependency.
+
 The access token is held in memory only (React context), never
 `localStorage` — see `apps/web/lib/auth-context.tsx`. Built with shadcn/ui
 components (Table, Select, Card, Badge) on Tailwind CSS — polished but
@@ -1515,7 +1868,8 @@ agentcrm/
 │   │   │                   companies/ (+ new, [id], [id]/edit),
 │   │   │                   activities/ (+ new, [id], [id]/edit),
 │   │   │                   deals/ (+ new, [id], [id]/edit),
-│   │   │                   pipelines/ (+ new, [id]), settings/ (AI Status — Sprint 6)
+│   │   │                   pipelines/ (+ new, [id]), settings/ (AI Status — Sprint 6),
+│   │   │                   knowledge-base/ (+ [id] — Sprint 9)
 │   │   ├── components/    app-shell.tsx, data-table.tsx, pagination-controls.tsx,
 │   │   │                    contacts/contact-form.tsx, companies/company-form.tsx,
 │   │   │                    activities/ (activity-card, activity-form, activity-icon,
@@ -1526,7 +1880,8 @@ agentcrm/
 │   │   │                    pipelines/ (pipeline-form),
 │   │   │                    ai/ (ai-summary-card.tsx — Sprint 7;
 │   │   │                      ai-assistant-card.tsx, recommendation-content.tsx,
-│   │   │                      email-draft-content.tsx — Sprint 8), ui/
+│   │   │                      email-draft-content.tsx — Sprint 8),
+│   │   │                    rag/ (ai-rag-panel.tsx — Sprint 9), ui/
 │   │   └── lib/            api-client.ts, auth-context.tsx, format.ts (relative-time/
 │   │                         date-grouping/currency-formatting helpers)
 │   └── api/             NestJS backend
@@ -1571,6 +1926,14 @@ agentcrm/
 │           │                            (re-exports ai-summary's + 2 new deal-context
 │           │                            helpers), AiSalesController (5 routes, its own
 │           │                            rate limiter)
+│           ├── rag/                     RAG Knowledge Base — Sprint 9. repositories/
+│           │                            (Documents, DocumentChunks, DocumentQueryLogs),
+│           │                            chunking.service.ts, embedding.service.ts,
+│           │                            document-ingestion.service.ts, documents.service.ts,
+│           │                            retrieval.service.ts (in-memory cosine similarity),
+│           │                            rag-answer.service.ts, formatting/ (prompt-context
+│           │                            builder), DocumentsController (6 routes),
+│           │                            RagController (2 routes), its own rate limiter
 │           ├── prisma/            PrismaService/PrismaModule
 │           ├── health/             GET /health (public)
 │           └── config/              Environment validation (incl. AI_*/OLLAMA_BASE_URL)
@@ -1580,6 +1943,7 @@ agentcrm/
 │   │                       PipelineStage, Activity, OrganizationMember, AiHealthResponse
 │   │                       (Sprint 6), AiSummaryResponse (Sprint 7),
 │   │                       AiRecommendationResponse/AiEmailDraftResponse (Sprint 8),
+│   │                       Document/DocumentSummary/AiRagAnswerResponse (Sprint 9),
 │   │                       pagination, etc.) — has a real build step; see note below
 │   └── ui/                Placeholder for a shared component library
 ├── prisma/
@@ -1587,7 +1951,8 @@ agentcrm/
 │   │                        RolePermission, RefreshToken, Contact, Tag, ContactTag,
 │   │                        Company, CompanyTag, CompanyTagAssignment, Activity,
 │   │                        ActivityAttachment, ActivityMention, Pipeline,
-│   │                        PipelineStage, Deal, DealTag, DealTagAssignment
+│   │                        PipelineStage, Deal, DealTag, DealTagAssignment,
+│   │                        Document, DocumentChunk, DocumentQueryLog
 │   ├── seed.ts               Seeds OWNER/ADMIN/MEMBER roles + base permissions
 │   └── migrations/
 ├── docker/
@@ -1632,7 +1997,7 @@ Run from the repo root:
   files before every commit ([`.husky/pre-commit`](.husky/pre-commit)).
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
   install → lint → typecheck on every push and pull request against `main`.
-- No automated tests yet (explicitly out of scope through Sprint 8) — the
+- No automated tests yet (explicitly out of scope through Sprint 9) — the
   layered architecture (Controller → Service → Repository, everything
   injected) is structured so unit tests can mock each layer's
   dependencies when they're added.

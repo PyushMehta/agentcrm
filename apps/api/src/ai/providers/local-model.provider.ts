@@ -6,6 +6,8 @@ import type {
   AICompletionFinishReason,
   AICompletionRequest,
   AICompletionResponse,
+  AIEmbeddingRequest,
+  AIEmbeddingResponse,
 } from '../interfaces/ai-provider.interface';
 import { BaseAiProvider } from './base-ai-provider';
 
@@ -21,6 +23,11 @@ interface OllamaChatResponse {
   done_reason?: string;
   prompt_eval_count?: number;
   eval_count?: number;
+}
+
+interface OllamaEmbedResponse {
+  model: string;
+  embeddings?: number[][];
 }
 
 /**
@@ -50,18 +57,30 @@ export class LocalModelProvider extends BaseAiProvider {
     super(config);
   }
 
-  override async complete(
+  override complete(
     request: AICompletionRequest,
   ): Promise<AICompletionResponse> {
-    // Retries live here, closest to the failure — see
-    // docs/04_ARCHITECTURE.md §10 ("retried ... at the layer closest to
-    // the failure, inside the Provider adapter"), not in AiService.
+    return this.withRetry(() => this.callOllama(request));
+  }
+
+  override embed(request: AIEmbeddingRequest): Promise<AIEmbeddingResponse> {
+    return this.withRetry(() => this.callOllamaEmbed(request));
+  }
+
+  /**
+   * Retries live here, closest to the failure — see
+   * docs/04_ARCHITECTURE.md §10 ("retried ... at the layer closest to
+   * the failure, inside the Provider adapter"), not in AiService. Shared
+   * by `complete()` and `embed()` (Sprint 9) — same backoff policy,
+   * same retryable-reason set, only the underlying call differs.
+   */
+  private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
     const maxAttempts = this.config.retryCount + 1;
     let lastError: AiProviderError | null = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        return await this.callOllama(request);
+        return await fn();
       } catch (err) {
         const normalized =
           err instanceof AiProviderError ? err : this.normalizeError(err);
@@ -191,6 +210,92 @@ export class LocalModelProvider extends BaseAiProvider {
             }
           : undefined,
     };
+  }
+
+  /**
+   * `/api/embed` (not the older `/api/embeddings`) — it accepts a batch
+   * (`input: string[]`) in one request and returns one vector per input
+   * in the same order, verified against a live server before wiring this
+   * in. Batching here is what lets DocumentIngestionService embed every
+   * chunk of a document in a single round trip instead of one Ollama
+   * call per chunk.
+   */
+  private async callOllamaEmbed(
+    request: AIEmbeddingRequest,
+  ): Promise<AIEmbeddingResponse> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
+
+    let response: Response;
+    try {
+      response = await fetch(`${this.config.ollamaBaseUrl}/api/embed`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ model: request.model, input: request.input }),
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new AiProviderError(
+          'timeout',
+          `Ollama embedding request timed out after ${this.config.timeoutMs}ms.`,
+          err,
+        );
+      }
+      throw new AiProviderError(
+        'unreachable',
+        `Could not reach Ollama at ${this.config.ollamaBaseUrl}. Is it running ("ollama serve")?`,
+        err,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => '');
+      if (response.status === 404) {
+        throw new AiProviderError(
+          'provider_error',
+          `Ollama embedding model "${request.model}" is not available locally — run "ollama pull ${request.model}".`,
+          body,
+        );
+      }
+      if (response.status === 429) {
+        throw new AiProviderError(
+          'rate_limited',
+          'Ollama is busy handling too many concurrent requests.',
+          body,
+        );
+      }
+      throw new AiProviderError(
+        'provider_error',
+        `Ollama returned HTTP ${response.status}.`,
+        body,
+      );
+    }
+
+    let payload: OllamaEmbedResponse;
+    try {
+      payload = (await response.json()) as OllamaEmbedResponse;
+    } catch (err) {
+      throw new AiProviderError(
+        'invalid_response',
+        'Ollama returned a response that was not valid JSON.',
+        err,
+      );
+    }
+
+    if (
+      !payload.embeddings ||
+      payload.embeddings.length !== request.input.length
+    ) {
+      throw new AiProviderError(
+        'invalid_response',
+        `Ollama returned ${payload.embeddings?.length ?? 0} embedding(s) for ${request.input.length} input(s).`,
+      );
+    }
+
+    return { embeddings: payload.embeddings, model: payload.model };
   }
 
   private isRetryable(error: AiProviderError): boolean {

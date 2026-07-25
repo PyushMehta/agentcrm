@@ -103,3 +103,44 @@ export interface AiEmailDraftUnavailable {
 
 export type AiEmailDraftResponse =
   AiEmailDraftSuccess | AiEmailDraftUnavailable;
+
+export const RAG_CONFIDENCE_LEVELS = ['high', 'medium', 'low'] as const;
+export type RagConfidenceLevel = (typeof RAG_CONFIDENCE_LEVELS)[number];
+
+/**
+ * One retrieved chunk cited by a RAG answer (Sprint 9). Deliberately
+ * assembled by `RagAnswerService` from real retrieval results, never by
+ * the model itself — see README.md "RAG Knowledge Base §Why the model
+ * doesn't output its own sources" for why asking an LLM to echo back
+ * document ids/scores is a hallucination risk this design avoids
+ * entirely by construction.
+ */
+export interface AiRagSource {
+  documentId: string;
+  title: string;
+  chunkPreview: string;
+  score: number;
+}
+
+/**
+ * Structured RAG answer contract — Sprint 9, `POST /rag/query`. Same
+ * discriminated-union pattern as every other AI feature in this app.
+ * `queryId` (unlike Sprints 7-8's ephemeral generations) references a
+ * real, persisted `DocumentQueryLog` row — see `GET /rag/sources/:queryId`.
+ */
+export interface AiRagAnswerSuccess {
+  status: 'ok';
+  answer: string;
+  sources: AiRagSource[];
+  confidence: RagConfidenceLevel;
+  queryId: string;
+  generatedAt: string;
+  model: string;
+}
+
+export interface AiRagAnswerUnavailable {
+  status: 'unavailable';
+  message: string;
+}
+
+export type AiRagAnswerResponse = AiRagAnswerSuccess | AiRagAnswerUnavailable;

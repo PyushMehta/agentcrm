@@ -192,9 +192,12 @@ export function validateEnv(
   const aiStreamingEnabled =
     (rawAiStreamingEnabled ?? 'false').toLowerCase() === 'true';
 
+  // Sprint 6 reserved this for "the future RAG/embeddings pipeline";
+  // Sprint 9 is that pipeline. `all-minilm` (45MB via Ollama, 384-dim
+  // vectors) was picked for the same reason `qwen3:4b` was in Sprint 7 —
+  // it runs comfortably on an 8GB-RAM machine. See LocalModelProvider.embed().
   const aiEmbeddingModel =
-    (config.AI_EMBEDDING_MODEL as string | undefined) ??
-    'text-embedding-3-small';
+    (config.AI_EMBEDDING_MODEL as string | undefined) ?? 'all-minilm';
 
   const ollamaBaseUrl =
     (config.OLLAMA_BASE_URL as string | undefined) ?? 'http://localhost:11434';

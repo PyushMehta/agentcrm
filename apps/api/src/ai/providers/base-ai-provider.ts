@@ -3,6 +3,8 @@ import type { AiProviderName } from '@agentcrm/types';
 import type {
   AICompletionRequest,
   AICompletionResponse,
+  AIEmbeddingRequest,
+  AIEmbeddingResponse,
   AIProvider,
 } from '../interfaces/ai-provider.interface';
 import type { AiConfigService } from '../config/ai-config.service';
@@ -33,6 +35,13 @@ export abstract class BaseAiProvider implements AIProvider {
   complete(request: AICompletionRequest): Promise<AICompletionResponse> {
     throw new NotImplementedException(
       `${this.name} provider is an architecture placeholder — Sprint 6 (AI Foundation) ships no live model integration. See README.md "AI Architecture".`,
+    );
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- same placeholder posture as complete() above.
+  embed(request: AIEmbeddingRequest): Promise<AIEmbeddingResponse> {
+    throw new NotImplementedException(
+      `${this.name} provider does not implement embeddings. See README.md "RAG Knowledge Base".`,
     );
   }
 }
