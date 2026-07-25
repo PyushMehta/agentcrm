@@ -10,6 +10,7 @@ import {
   getCompanyContacts,
   getCompanyTimeline,
   getCompanySummary,
+  getCompanyEmailHistory,
   deleteCompany,
   ApiError,
 } from '@/lib/api-client';
@@ -21,6 +22,7 @@ import { DataTable, type DataTableColumn } from '@/components/data-table';
 import { EntityTimeline } from '@/components/activities/entity-timeline';
 import { AiSummaryCard } from '@/components/ai/ai-summary-card';
 import { AiRagPanel } from '@/components/rag/ai-rag-panel';
+import { EmailHistoryCard } from '@/components/email/email-history-card';
 
 export default function CompanyDetailsPage({
   params,
@@ -236,6 +238,14 @@ export default function CompanyDetailsPage({
 
             {session && (
               <AiRagPanel accessToken={session.accessToken} compact />
+            )}
+
+            {session && (
+              <EmailHistoryCard
+                fetchHistory={() =>
+                  getCompanyEmailHistory(session.accessToken, id)
+                }
+              />
             )}
 
             {session && (

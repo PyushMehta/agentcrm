@@ -237,6 +237,23 @@ export class ContactsService {
     }
   }
 
+  /** Used by EmailLinkingService (Sprint 13) to find the Contact an
+   * incoming/outgoing email address belongs to, without creating one —
+   * "never duplicate contacts" per the Email Integration brief. Returns
+   * only the id: the caller doesn't need the full Contact shape, and this
+   * keeps the cross-module surface minimal, same posture as
+   * assertBelongsToOrganization. */
+  async findIdByEmailAddress(
+    organizationId: string,
+    email: string,
+  ): Promise<string | null> {
+    const contact = await this.contactsRepository.findByEmail(
+      organizationId,
+      email,
+    );
+    return contact?.id ?? null;
+  }
+
   private async assertEmailAvailable(
     organizationId: string,
     email: string,

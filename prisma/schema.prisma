@@ -73,6 +73,8 @@ model Organization {
   documentQueryLogs DocumentQueryLog[]
   workflows         Workflow[]
   conversations     Conversation[]
+  emailAccounts     EmailAccount[]
+  emailMessages     EmailMessage[]
 
   @@map("organizations")
 }
@@ -110,6 +112,7 @@ model User {
   documentQueries       DocumentQueryLog[]
   createdWorkflows      Workflow[]
   conversations         Conversation[]
+  emailAccounts         EmailAccount[]
 
   @@map("users")
 }
@@ -289,6 +292,7 @@ model Contact {
   activities   Activity[]
   // Deals where this Contact is the primary contact — see Deal.primaryContactId.
   deals        Deal[]
+  emailMessages EmailMessage[]
 
   // Email only has to be unique WITHIN an Organization, never globally —
   // two different tenants can each have a contact named the same person
@@ -430,6 +434,7 @@ model Company {
   tags         CompanyTagAssignment[]
   activities   Activity[]
   deals        Deal[]
+  emailMessages EmailMessage[]
 
   // A company's primary domain is a natural dedup key within a tenant —
   // same rationale as Contact.email being unique per Organization. NULL
@@ -1276,4 +1281,170 @@ model ConversationMessage {
 
   @@index([conversationId, createdAt])
   @@map("conversation_messages")
+}
+
+// =============================================================================
+// Sprint 13 — Email Integration (SMTP + IMAP)
+//
+// Connects a mailbox (SMTP for sending, IMAP for fetching), syncs messages
+// into the CRM, and auto-links them to Contact/Company by email address.
+// No Gmail OAuth, no Microsoft Graph, no calendar, no background workers —
+// every sync/send happens synchronously within a request. See README.md
+// "Email Integration" for the full scope boundary this sprint stays inside.
+// =============================================================================
+
+enum EmailAccountStatus {
+  CONNECTED
+  DISCONNECTED
+  ERROR
+}
+
+enum EmailDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum EmailMessageStatus {
+  SENT
+  FAILED
+  RECEIVED
+}
+
+// ---------------------------------------------------------------------------
+// EmailAccount — one connected mailbox: SMTP credentials for sending, IMAP
+// credentials for fetching. Scoped to both Organization and the User who
+// connected it — same dual-scoping precedent as Sprint 11's Conversation,
+// since a mailbox is a personal inbox, not an Organization-wide resource.
+// Passwords are encrypted at rest with AES-256-GCM (see
+// apps/api/src/email/crypto/email-credential-cipher.ts), decrypted only
+// transiently in memory when opening a real SMTP/IMAP connection — never
+// returned in any DTO, never logged. `lastSyncedUid` is the IMAP UID
+// cursor driving incremental sync (see EmailSyncService); null means
+// "never synced", so the first sync fetches only a capped recent window
+// instead of full mailbox history — a deliberate, documented performance
+// trade-off (README.md "Email Integration §Performance").
+// ---------------------------------------------------------------------------
+model EmailAccount {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+  userId         String @map("user_id")
+
+  emailAddress String             @map("email_address")
+  displayName  String?            @map("display_name")
+  status       EmailAccountStatus @default(CONNECTED)
+  lastError    String?            @map("last_error")
+
+  smtpHost              String  @map("smtp_host")
+  smtpPort              Int     @map("smtp_port")
+  smtpSecure             Boolean @default(true) @map("smtp_secure")
+  smtpUsername           String  @map("smtp_username")
+  smtpPasswordEncrypted  String  @map("smtp_password_encrypted")
+
+  imapHost              String  @map("imap_host")
+  imapPort              Int     @map("imap_port")
+  imapSecure             Boolean @default(true) @map("imap_secure")
+  imapUsername           String  @map("imap_username")
+  imapPasswordEncrypted  String  @map("imap_password_encrypted")
+
+  lastSyncedUid Int?      @map("last_synced_uid")
+  lastSyncedAt  DateTime? @map("last_synced_at")
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  organization Organization   @relation(fields: [organizationId], references: [id])
+  user         User           @relation(fields: [userId], references: [id])
+  messages     EmailMessage[]
+
+  // One connected mailbox per address per Organization — reconnecting the
+  // same address updates the existing row rather than duplicating it.
+  @@unique([organizationId, emailAddress])
+  @@index([organizationId, deletedAt])
+  @@index([organizationId, userId])
+  @@map("email_accounts")
+}
+
+// ---------------------------------------------------------------------------
+// EmailMessage — one synced or sent email. organizationId is denormalized
+// onto this row — same precedent as DocumentChunk/WorkflowAction/
+// PipelineStage in earlier sprints — since search/list/link queries filter
+// messages directly, not only by walking through EmailAccount first.
+// `messageId` is the RFC822 Message-ID header, unique per account (two
+// accounts could each receive a copy of the same message, so uniqueness
+// isn't global). `threadId` groups a reply chain together — see
+// EmailSyncService's threading algorithm in README.md. `uid` is the IMAP
+// UID for a synced message; null for a message this CRM sent that hasn't
+// (yet, or ever will) come back through a sync. contactId/companyId are
+// populated by EmailLinkingService matching From/To addresses against
+// existing Contact/Company records — it never creates a new Contact, per
+// the brief's "never duplicate contacts."
+// ---------------------------------------------------------------------------
+model EmailMessage {
+  id             String  @id @default(uuid())
+  organizationId String  @map("organization_id")
+  emailAccountId String  @map("email_account_id")
+  contactId      String? @map("contact_id")
+  companyId      String? @map("company_id")
+
+  messageId String  @map("message_id")
+  inReplyTo String? @map("in_reply_to")
+  threadId  String  @map("thread_id")
+  uid       Int?
+
+  direction EmailDirection
+  status    EmailMessageStatus
+
+  fromAddress  String   @map("from_address")
+  fromName     String?  @map("from_name")
+  toAddresses  String[] @map("to_addresses")
+  ccAddresses  String[] @map("cc_addresses")
+  bccAddresses String[] @map("bcc_addresses")
+
+  subject  String
+  bodyText String? @db.Text @map("body_text")
+  bodyHtml String? @db.Text @map("body_html")
+  snippet  String?
+
+  sentAt DateTime @map("sent_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organization Organization      @relation(fields: [organizationId], references: [id])
+  emailAccount EmailAccount      @relation(fields: [emailAccountId], references: [id])
+  contact      Contact?          @relation(fields: [contactId], references: [id])
+  company      Company?          @relation(fields: [companyId], references: [id])
+  attachments  EmailAttachment[]
+
+  // Prevents re-inserting the same message on a repeated/overlapping sync.
+  @@unique([emailAccountId, messageId])
+  @@index([organizationId, threadId])
+  @@index([organizationId, contactId])
+  @@index([organizationId, companyId])
+  @@index([organizationId, sentAt])
+  @@index([organizationId, subject])
+  @@map("email_messages")
+}
+
+// ---------------------------------------------------------------------------
+// EmailAttachment — metadata only, per the brief's "no downloading
+// attachment files, metadata only." There is deliberately no `data` or
+// `storageKey` column — mailparser reports filename/type/size while
+// parsing the message source; nothing is fetched or stored beyond that.
+// ---------------------------------------------------------------------------
+model EmailAttachment {
+  id             String @id @default(uuid())
+  emailMessageId String @map("email_message_id")
+
+  filename    String
+  contentType String @map("content_type")
+  sizeBytes   Int    @map("size_bytes")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  emailMessage EmailMessage @relation(fields: [emailMessageId], references: [id], onDelete: Cascade)
+
+  @@index([emailMessageId])
+  @@map("email_attachments")
 }

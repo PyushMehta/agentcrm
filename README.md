@@ -2,28 +2,26 @@
 
 An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 
-> **Status:** Sprint 12 — AI Agent (Tool Calling). Multi-tenant auth
-> (Sprint 1), Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3),
+> **Status:** Sprint 13 — Email Integration (SMTP + IMAP). Multi-tenant
+> auth (Sprint 1), Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3),
 > Activities & Timeline (Sprint 4), a full sales pipeline with Kanban
 > board (Sprint 5), the AI provider/prompt/tool architecture (Sprint 6),
 > structured AI Summaries (Sprint 7), AI-assisted sales recommendations
 > (Sprint 8), a real, persistent RAG knowledge base (Sprint 9),
 > automation Workflows (Sprint 10), a multi-turn AI Chat Assistant
-> (Sprint 11), and now the first sprint where the AI can act, not just
-> answer: the chat assistant may decide to call **one** registered CRM
-> tool per message — look something up (executes immediately) or change
-> data (create/update a Deal, log an Activity — always held for explicit
-> human confirmation first, never automatic). Every tool call is
-> permission-checked, argument-validated, and Organization-scoped before
-> it ever reaches a real Service, and the AI is never trusted for its
-> own citations or its own confirmation — same "never trust the model"
-> discipline every AI feature in this app has followed since Sprint 9.
-> **This is explicitly not autonomous execution** — no planning loop, no
-> LangGraph, no ReAct, no multi-step tool chains, no memory beyond one
-> decision, no background execution; one message, at most one tool call,
-> always synchronous inside the request. **Still no agent memory,
-> multi-tool planning, background jobs, WebSockets, or real streaming**
-> — see [AI Agent (Tool Calling)](#ai-agent-tool-calling) below and
+> (Sprint 11), an AI Agent that can call **one** registered CRM tool per
+> message (Sprint 12), and now the first non-AI integration: a real
+> mailbox connected over **SMTP (send) and IMAP (fetch)** — no Gmail
+> OAuth, no Microsoft Graph, no calendar. A connected account's inbox is
+> synced incrementally by IMAP UID cursor, every message is auto-linked
+> to an existing Contact/Company by email address (never creating a
+> duplicate), replies thread together transitively by `In-Reply-To`, and
+> everything — connect, sync, send — runs synchronously inside one
+> request; there are no background workers anywhere in this feature.
+> Credentials are AES-256-GCM-encrypted at rest and never once appear in
+> a response body. **Still no agent memory, multi-tool planning,
+> background jobs, WebSockets, real streaming, or AI-generated email
+> replies** — see [Email Integration](#email-integration) below and
 > [`docs/`](docs/) for product and architecture documentation, starting
 > with [`docs/01_PRD.md`](docs/01_PRD.md).
 
@@ -89,11 +87,11 @@ tool, from a different working directory — see
 [`docs/PRODUCT_STRUCTURE.md §9`](docs/PRODUCT_STRUCTURE.md#9-environment-files)
 for the full rationale.
 
-| File                  | Loaded by                            | Contains                                                                                                                                                                                                                                                                                                                                                                                                                |
-| --------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.env` (root)         | `docker-compose.yml`, the Prisma CLI | Postgres credentials, `DATABASE_URL`                                                                                                                                                                                                                                                                                                                                                                                    |
-| `apps/api/.env`       | NestJS (`ConfigModule`)              | `DATABASE_URL`, `PORT`, `WEB_ORIGIN`, `NODE_ENV`, `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`, `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL_DAYS`, `BCRYPT_SALT_ROUNDS`, and (Sprint 6/7) `AI_PROVIDER` (defaults to `local`), `AI_MODEL`, `AI_TEMPERATURE`, `AI_MAX_TOKENS`, `AI_TIMEOUT_MS`, `AI_RETRY_COUNT`, `AI_STREAMING_ENABLED`, `AI_EMBEDDING_MODEL`, `OLLAMA_BASE_URL`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` |
-| `apps/web/.env.local` | Next.js                              | `NEXT_PUBLIC_API_URL`                                                                                                                                                                                                                                                                                                                                                                                                   |
+| File                  | Loaded by                            | Contains                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.env` (root)         | `docker-compose.yml`, the Prisma CLI | Postgres credentials, `DATABASE_URL`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `apps/api/.env`       | NestJS (`ConfigModule`)              | `DATABASE_URL`, `PORT`, `WEB_ORIGIN`, `NODE_ENV`, `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`, `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL_DAYS`, `BCRYPT_SALT_ROUNDS`, and (Sprint 6/7) `AI_PROVIDER` (defaults to `local`), `AI_MODEL`, `AI_TEMPERATURE`, `AI_MAX_TOKENS`, `AI_TIMEOUT_MS`, `AI_RETRY_COUNT`, `AI_STREAMING_ENABLED`, `AI_EMBEDDING_MODEL`, `OLLAMA_BASE_URL`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`; (Sprint 13) `EMAIL_ENCRYPTION_KEY` — required, 64 hex characters, encrypts SMTP/IMAP passwords at rest |
+| `apps/web/.env.local` | Next.js                              | `NEXT_PUBLIC_API_URL`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 `apps/api` validates its environment at startup
 (`apps/api/src/config/env.validation.ts`) — the API refuses to boot if a
@@ -2515,6 +2513,401 @@ graph runtime, and the sprint brief is explicit that this sprint proves
 tool calling works before reaching for an orchestration framework to
 manage many of them.
 
+## Email Integration
+
+Sprint 13. Every prior sprint that touches an external system either
+calls a hosted vendor API (the AI providers) or has no external system
+at all (Contacts/Companies/Deals/Activities are pure CRM data). Email is
+the first feature to speak a real network protocol to a server the user
+supplies themselves — SMTP for sending, IMAP for fetching — with no
+vendor SDK and no OAuth flow standing between this app and the mailbox.
+
+### Scope boundary — what this explicitly is not
+
+**No Gmail OAuth, no Microsoft Graph, no Exchange, no calendar
+integration, no AI-generated replies, no message scheduling, and no
+background workers.** A connected account is a plain username/password
+SMTP+IMAP mailbox (the kind every email provider still supports
+alongside OAuth, including Gmail via an app password). "Sync" always
+means "the user clicked Sync, right now, in this request" — there is no
+cron job, no queue, no polling process anywhere in this feature, mirroring
+Sprint 10's "everything synchronous" discipline and Sprint 12's "no
+background execution."
+
+### EmailProvider architecture
+
+The brief asks for an `EmailProvider` abstraction so "future providers
+plug in easily" — the same instinct behind Sprint 6's `AIProvider`
+interface (OpenAI/Claude/Gemini/local, one interface, `ModelRouterService`
+picks one at call time). But SMTP and IMAP are not actually
+interchangeable the way the four AI providers are: SMTP is send-only,
+IMAP is fetch-only. Forcing them into one interface would mean half its
+methods throw "not supported" on any real implementation — exactly the
+kind of dishonesty this codebase's AI layer has avoided since Sprint 6.
+
+So the abstraction is two smaller interfaces
+(`apps/api/src/email/providers/email-provider.interface.ts`) that
+together constitute what the brief calls "the EmailProvider abstraction":
+
+- **`EmailSendProvider`** — `verifyConnection()` + `send()`. Implemented
+  by `SmtpProvider` (wraps `nodemailer`).
+- **`EmailFetchProvider`** — `verifyConnection()` + `fetchMessagesSince()`.
+  Implemented by `ImapProvider` (wraps `imapflow` for the connection/
+  fetch protocol and `mailparser` to turn each message's raw RFC822
+  source into a structured object — addresses, subject, text/html
+  bodies, attachment metadata).
+
+A future provider (a hosted SMTP relay, a different IMAP host) only needs
+to implement whichever of the two interfaces matches what it actually
+does — "future providers plug in easily" still holds without pretending
+SMTP and IMAP are the same job.
+
+Both providers normalize every failure (wrong password, unreachable
+host, a mid-sync protocol error) into one small vocabulary,
+`EmailProviderError` with a `reason` of `connection_failed` /
+`auth_failed` / `send_failed` / `sync_failed` — the same "never leak
+provider-specific errors past the Provider boundary" pattern as
+`AiProviderError` (Sprint 6).
+
+### Encryption
+
+SMTP/IMAP passwords are encrypted at rest with AES-256-GCM
+(`apps/api/src/email/crypto/email-credential-cipher.ts`), keyed by a
+required `EMAIL_ENCRYPTION_KEY` environment variable (64 hex characters
+— validated at startup in `env.validation.ts`, same "must look right or
+throw" discipline as the JWT key pair). Storage format is
+`iv:authTag:ciphertext`, each hex-encoded, with a fresh random IV per
+encryption. A password is decrypted exactly once per operation — inside
+`EmailSyncService.sync` / `EmailSendService.send` / `EmailService.connectAccount`,
+immediately before opening a real SMTP/IMAP connection — and the
+plaintext never leaves that function's stack frame: not logged, not
+included in any DTO, not cached. `EmailAccountResponseDto` doesn't
+declare a password field at all, so there is no code path that could
+accidentally serialize one.
+
+### Database
+
+Three new tables (`prisma/schema.prisma`), all Organization-scoped:
+
+- **`EmailAccount`** — one connected mailbox. Scoped to both
+  Organization and the User who connected it (private, like Sprint 11's
+  `Conversation` — a mailbox is a personal inbox, not an
+  Organization-wide resource). Carries both SMTP and IMAP host/port/
+  secure/username plus the encrypted password for each, `status`
+  (`CONNECTED`/`DISCONNECTED`/`ERROR`), `lastError`, and the incremental-
+  sync cursor `lastSyncedUid`. `@@unique([organizationId, emailAddress])`
+  is enforced at the database level regardless of soft-delete state —
+  see Interview Questions for the real bug this caused and how it was
+  fixed.
+- **`EmailMessage`** — one synced or sent email. `organizationId` is
+  denormalized onto this row, same precedent as `DocumentChunk`/
+  `WorkflowAction`/`PipelineStage` in earlier sprints, since search/list/
+  link queries filter messages directly rather than joining through
+  `EmailAccount` first. `messageId` (the RFC822 Message-ID header) is
+  unique per account; `threadId` groups a reply chain (see Threading
+  below); `contactId`/`companyId` are populated by `EmailLinkingService`.
+- **`EmailAttachment`** — metadata only (`filename`, `contentType`,
+  `sizeBytes`). No `data`/`storageKey` column — per the brief's "no
+  downloading attachment files, metadata only," there is nothing to
+  fetch later, only what `mailparser` reported while parsing the message.
+
+### Sync flow (incremental, IMAP-UID-cursor)
+
+`EmailSyncService.sync()` — triggered only by `POST /email/accounts/:id/sync`
+("Manual sync," no automatic trigger):
+
+1. Decrypt the account's IMAP password; build `EmailAccountCredentials`.
+2. Call `ImapProvider.fetchMessagesSince(credentials, account.lastSyncedUid, 50)`.
+   - If `lastSyncedUid` is `null` (never synced), fetch only the most
+     recent 50 messages by sequence number — not the whole mailbox
+     history. A deliberate, documented performance trade-off: the first
+     sync of a mailbox with years of history must still return inside
+     one synchronous HTTP request.
+   - Otherwise, fetch only messages with UID greater than the cursor. If
+     `lastSyncedUid + 1 >= mailbox.uidNext` (nothing new since last
+     time), skip the fetch entirely rather than issuing a `"N:*"` UID
+     range IMAP servers special-case to still return the highest-UID
+     message even when `N` exceeds every real UID.
+3. For each fetched message: skip it if `(emailAccountId, messageId)`
+   already exists (dedup — an overlapping fetch window must never insert
+   a duplicate row); otherwise resolve its `threadId` (see below), call
+   `EmailLinkingService.resolveLinks`, and insert the `EmailMessage` +
+   its `EmailAttachment` rows.
+4. Advance `lastSyncedUid` to the highest UID seen, set `status: CONNECTED`,
+   clear `lastError`, stamp `lastSyncedAt`. On any provider failure, the
+   account is marked `status: ERROR` with `lastError` set to the real
+   reason, and the failure is surfaced to the caller as `502 Bad Gateway`.
+
+### Sending flow
+
+`EmailSendService.send()` — `POST /email/accounts/:id/send`:
+
+1. Decrypt the account's SMTP password.
+2. If `inReplyToMessageId` was supplied, resolve the reply's `threadId`
+   (see Threading).
+3. Call `EmailLinkingService.resolveLinks` against the recipient
+   addresses (a send links by **recipient**, since the CRM's own mailbox
+   is the sender — the inverse of a sync, which links by **sender**).
+4. Call `SmtpProvider.send()` — a real SMTP transaction. On success,
+   save an `EmailMessage` with `direction: OUTBOUND, status: SENT`. On
+   failure, **still save an `EmailMessage`**, with `status: FAILED` and a
+   synthetic Message-ID — a failed send stays visible in Email History
+   instead of silently vanishing — then rethrow as `502 Bad Gateway`.
+
+### Linking algorithm ("Contact Linking")
+
+`EmailLinkingService.resolveLinks(organizationId, counterpartyAddresses)`
+— pure, read-only lookups, never a write:
+
+1. For each candidate address (in order), call
+   `ContactsService.findIdByEmailAddress` — an exact match against
+   `Contact.email` within the Organization. The first hit wins;
+   `companyId` is then resolved from that same address's domain (see
+   step 2) and both are returned together.
+2. If no Contact matched any candidate address, try each address's
+   domain (the part after `@`) against `CompaniesService.findIdByDomain`
+   — a match links the message to the Company alone, with `contactId`
+   left `null`.
+3. No match at all → both `null`. The message still syncs/sends
+   normally; linking is best-effort, never a precondition.
+
+**Never creates a Contact or Company** — the brief's "never duplicate
+contacts" is enforced by construction: `EmailLinkingService` only calls
+the two new read-only lookup methods added to `ContactsService`/
+`CompaniesService` (`findIdByEmailAddress`/`findIdByDomain`), which
+return `string | null` and have no create path.
+
+### Threading
+
+A message with no `inReplyTo` becomes its own thread root — its own
+`messageId` becomes its `threadId`. A message **with** an `inReplyTo`
+looks up the already-synced (or already-sent) message matching that
+Message-ID, within the same `EmailAccount`, and inherits **its**
+`threadId` — so a whole reply chain converges on one shared `threadId`
+even for deep nesting (a reply to a reply to a reply). If the referenced
+parent isn't found (not yet synced, or a reply to a message this account
+never saw), the raw `inReplyTo` value is used directly as the `threadId`
+— still groups replies together once the parent does eventually sync in,
+because a `threadId` is a value, not a foreign key that has to point at
+an existing row.
+
+The identical resolution logic exists twice — `EmailSyncService.resolveThreadId`
+(inbound) and `EmailSendService.resolveOutgoingThreadId` (outbound) —
+rather than one shared method, because the two callers have a different
+"what if I have no parent" answer: sync falls back to the fetched
+message's own `messageId`; send falls back to `null` (meaning "let the
+create call use the just-sent message's own new `messageId`," since a
+freshly-sent message's ID doesn't exist yet when the thread lookup runs).
+
+### API
+
+| Method | Route                                 | Purpose                                                                                                               |
+| ------ | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/email/accounts`                     | Connect a mailbox — real SMTP + IMAP handshake before anything is saved.                                              |
+| GET    | `/email/accounts`                     | List the caller's own connected accounts.                                                                             |
+| DELETE | `/email/accounts/:id`                 | Disconnect (soft-delete + `status: DISCONNECTED`).                                                                    |
+| POST   | `/email/accounts/:id/sync`            | Manual sync — the only sync trigger that exists.                                                                      |
+| POST   | `/email/accounts/:id/send`            | Send an email (optionally a reply, via `inReplyToMessageId`).                                                         |
+| GET    | `/email/messages`                     | Search/filter/paginate every message (`search`, `emailAccountId`, `contactId`, `companyId`, `threadId`, `direction`). |
+| GET    | `/email/messages/:id`                 | One message.                                                                                                          |
+| GET    | `/email/messages/:id/thread`          | Every message sharing that message's `threadId`, oldest first.                                                        |
+| GET    | `/email/contacts/:contactId/history`  | Recent messages linked to one Contact — backs the Contact page's Email History.                                       |
+| GET    | `/email/companies/:companyId/history` | Same, for a Company.                                                                                                  |
+
+No route accepts an `organizationId`/`userId` from the client — every
+method takes them from `@CurrentUser()`, the same enforcement posture as
+every other Controller in this codebase. No fine-grained `Email`
+permission was requested by the brief, so any authenticated member may
+manage their own connected mailboxes (the global `JwtAuthGuard` still
+applies).
+
+### Frontend
+
+Four new pages under `apps/web/app/email/`:
+
+- **`/email`** — a light landing dashboard: connected-account status at a
+  glance plus a 5-message recent preview, linking to the two pages that
+  do the real work.
+- **`/email/accounts`** — Account settings: a `ConnectAccountForm`
+  (SMTP+IMAP fields, `Switch` toggles for TLS) plus an `AccountCard` per
+  connected account with Sync now / Disconnect actions and its live
+  status/last-synced/last-error.
+- **`/email/messages`** — the **Inbox**: search box, account/direction
+  filters, the same `DataTable` + `PaginationControls` pattern as
+  Contacts/Companies, a "Linked to" column showing the auto-linked
+  Contact/Company chip, and a Compose button.
+- **`/email/messages/[id]`** — the **Email viewer + Thread viewer**,
+  combined: a thread is just an ordered list of messages (see
+  Threading), so one message's page always shows its whole thread, with
+  a Reply button pre-filling `ComposeDialog` from the thread's last
+  message.
+
+`ComposeDialog` (`components/email/compose-dialog.tsx`) is reused for
+both "new message" (from the Inbox) and "reply" (from the Thread viewer)
+— a reply is just a send with `inReplyToMessageId` and To/Subject
+pre-filled, so there is no separate reply form. It's the first modal in
+this codebase; see Architectural decisions below for why it's
+hand-rolled rather than a new dependency.
+
+`EmailHistoryCard` (`components/email/email-history-card.tsx`) is
+embedded on both `/contacts/[id]` and `/companies/[id]`, positioned
+directly above the existing `EntityTimeline` section — the brief's
+"Timeline integration," implemented as visual adjacency (same Card
+shell, same compact row list) rather than one merged Activity+Email feed
+— see Architectural decisions for why.
+
+### Architectural decisions
+
+- **Two Provider interfaces, not one unified `EmailProvider`** — see
+  EmailProvider architecture above.
+- **`EmailAccount` is user-private, not Organization-shared** — mirrors
+  Sprint 11's `Conversation` reasoning: a mailbox belongs to the person
+  who owns the credentials, not the whole Organization. A different
+  Organization member cannot see, sync, or send through someone else's
+  connected account (`EmailAccountsRepository` scopes every query by
+  both `organizationId` and `userId`).
+- **Email History is a separate widget, not a merged Activity+Email
+  timeline** — `EntityTimeline` reads from `GET /contacts/:id/timeline`
+  (Activities only); merging emails into that single chronological feed
+  would mean a backend endpoint joining and interleaving two unrelated
+  tables by date, a real scope increase the brief's page/component list
+  ("Email History" and "Timeline" named separately) doesn't ask for.
+  Visual adjacency on the page reads as one integrated history without
+  that backend complexity.
+- **A hand-rolled `Dialog`, not a new Radix dependency** — no
+  `@radix-ui/react-dialog` (or any Radix package) exists in this
+  project; every `components/ui/*` primitive here is a plain Tailwind
+  component. `components/ui/dialog.tsx` follows that same convention
+  (controlled `open`/`onOpenChange`, closes on Escape or a backdrop
+  click) rather than introducing the first Radix dependency for one use.
+- **Email HTML bodies are never rendered as raw HTML** — see Security.
+- **No compose-time attachments** — the brief lists "Attachments
+  metadata" as a capability, and "Performance: no downloading attachment
+  files" only makes sense for _incoming_ mail (there's nothing to
+  download for an outgoing one). `SendEmailDto` has no attachment field;
+  attachment metadata is populated exclusively by `ImapProvider`'s sync
+  path (via `mailparser`), matching what was actually asked for without
+  adding an upload surface the brief never requested.
+
+### Security
+
+- **Credentials never exposed** — see Encryption above.
+  `EmailAccountResponseDto` structurally cannot carry a password field.
+- **Emails never cross Organizations** — every repository method
+  requires `organizationId` and applies it in the query itself (same
+  posture as every table since Sprint 1); `EmailAccount` additionally
+  scopes by `userId`.
+- **No raw HTML rendering (stored-XSS prevention)** — a synced email's
+  HTML body is untrusted external input from whoever sent it. The
+  frontend never uses `dangerouslySetInnerHTML` on `bodyHtml`; the
+  Thread viewer renders `bodyText` when present, falling back to a
+  tag-stripped plain-text extraction of `bodyHtml`
+  (`apps/web/lib/strip-html.ts`, mirroring the backend's own
+  `buildEmailSnippet` tag-stripping) when a message has no plain-text
+  part. No sanitizer library (e.g. DOMPurify) is a dependency of this
+  project; adding one to support rich HTML rendering was out of scope
+  for what the brief asked for.
+- **Bad credentials fail fast, not silently** — `connectAccount` calls
+  `SmtpProvider.verifyConnection`/`ImapProvider.verifyConnection` (real
+  handshakes) before writing anything; a wrong password surfaces as
+  `400 Bad Request` with the real server rejection reason (verified live
+  against a real Ethereal Email test account — see Verification report).
+
+### Performance
+
+- **Incremental sync via IMAP UID cursor** — see Sync flow. A repeat
+  sync on an already-current mailbox does zero `FETCH` calls (the
+  `uidNext` short-circuit), not merely a fast empty loop.
+- **Capped first sync** — 50 messages, not full mailbox history — see
+  Sync flow.
+- **Pagination everywhere** — `GET /email/messages` and every list
+  surface follow the same `page`/`limit`/`PaginatedResult<T>` shape as
+  every other list endpoint in this codebase.
+- **No attachment bytes ever stored or transferred** — metadata only
+  (filename/contentType/sizeBytes); see Database.
+- **No background workers** — every operation (connect, sync, send)
+  completes, or fails, entirely within its own HTTP request; there is no
+  process running between requests that could silently fall behind or
+  need monitoring.
+
+### Interview questions
+
+- **"Why not one `EmailProvider` interface, matching the AI provider
+  pattern?"** — Because SMTP and IMAP genuinely do different jobs (send
+  vs. fetch), unlike the four AI providers, which are truly
+  interchangeable. See EmailProvider architecture.
+- **"How does a reply chain with 5 messages end up sharing one
+  `threadId`?"** — Transitively: each reply's `inReplyTo` resolves to
+  its parent's already-assigned `threadId`, not to the parent's own
+  `messageId` — so message 5's thread lookup walks straight to the
+  root's `threadId` in one query, not a 4-hop chain. See Threading.
+- **"What happens if two different sync requests race on the same
+  account?"** — The `(emailAccountId, messageId)` unique constraint is
+  the actual safety net (a duplicate insert fails at the database, not
+  just "usually doesn't happen because the code checks first") —
+  `findByAccountAndMessageId` is a pre-check for the common case, but
+  the constraint is what makes correctness not depend on that check
+  never racing.
+- **"Why does disconnecting and reconnecting the same address work,
+  when `EmailAccount` has a unique constraint on
+  `(organizationId, emailAddress)` and disconnect is a soft delete?"** —
+  This was a real bug caught during live verification (see
+  Verification report): `findByEmailAddress` originally filtered
+  `deletedAt: null`, so a reconnect after disconnect found nothing and
+  attempted an `INSERT` that collided with the still-present
+  soft-deleted row's unique index entry — Postgres unique constraints
+  are enforced regardless of soft-delete state. The fix:
+  `findByEmailAddress` no longer filters `deletedAt`, and
+  `connectAccount` revives (updates + clears `deletedAt`) a found row
+  instead of always inserting — see `EmailAccountsRepository`'s doc
+  comment.
+- **"Why is a failed send still saved as an `EmailMessage`?"** — So a
+  failed attempt is visible in Email History/Inbox instead of silently
+  disappearing; `EmailMessageStatus.FAILED` exists specifically for
+  this, with a synthetic Message-ID since a failed SMTP transaction
+  never receives a real one from the server.
+
+### Verification report
+
+Backend and frontend were both verified against a **real, disposable
+Ethereal Email mailbox** (`nodemailer.createTestAccount()`), never
+mocked — the same no-faking-verification standard every prior sprint in
+this session has followed:
+
+- Connected a real account through the UI form — a genuine SMTP `verify()`
+  and IMAP `connect()`/`logout()` handshake, both succeeding.
+- Sent a real email via SMTP (`POST /email/accounts/:id/send`),
+  confirmed `status: SENT` with a real server-assigned Message-ID.
+- Synced via real IMAP (`POST /email/accounts/:id/sync`) — the sent
+  message came back through the mailbox's own INBOX (Ethereal delivers
+  to itself) and was correctly deduplicated against the already-saved
+  OUTBOUND row rather than inserted twice, proving the
+  `(emailAccountId, messageId)` dedup path works end to end.
+- Sent a message directly via `nodemailer` (bypassing this app's API
+  entirely, simulating a real external sender) with a genuine text
+  attachment; synced it through the real API and confirmed
+  `EmailAttachment` metadata (`filename: "notes.txt"`, `contentType:
+"text/plain"`, `sizeBytes: 31`) was captured with zero file bytes
+  stored anywhere.
+- Sent a message to an existing seeded Contact's email address and
+  confirmed automatic linking (`contactId` populated, embedded `contact`
+  summary correct); sent to an address whose domain matched an existing
+  Company (no Contact match) and confirmed Company-only linking.
+- Sent a reply with `inReplyToMessageId` set to an earlier message's
+  real Message-ID and confirmed it inherited that message's `threadId`
+  (`GET /email/messages/:id/thread` returned both, oldest first).
+- Verified search (`?search=`), pagination, and both the Contact and
+  Company page's Email History widgets via Playwright, screenshotting
+  each step.
+- Verified the two intended failure paths: connecting with a wrong
+  password returns `400` with the real IMAP/SMTP rejection reason and
+  saves nothing; disconnecting an account, then reconnecting the exact
+  same address, correctly revives the same row (the bug described in
+  Interview Questions above, caught and fixed during this same
+  verification pass — not a pre-existing scenario that happened to work).
+- `pnpm build` / `pnpm lint` / `pnpm exec tsc --noEmit` all pass clean
+  for both `apps/api` and `apps/web`.
+
 ## Frontend pages
 
 All under `apps/web/app/`, all requiring a logged-in session except
@@ -2549,6 +2942,10 @@ All under `apps/web/app/`, all requiring a logged-in session except
 | `/automation/new`       | Create workflow form — the sprint's "simple visual builder" (Event → Condition → Actions), via `WorkflowForm`.                                                                                                                                        |
 | `/automation/[id]/edit` | Edit form, pre-filled — same `WorkflowForm`, full-state resubmission on save.                                                                                                                                                                         |
 | `/chat`                 | AI Chat Assistant — conversation sidebar (new/rename/delete) + message thread (markdown, source cards, copy, retry, auto-scroll) (Sprint 11); extended with a tool-call confirmation card and tool-result indicators (Sprint 12).                     |
+| `/email`                | Email landing — connected-account status at a glance, a 5-message recent preview, links to Accounts and the Inbox (Sprint 13).                                                                                                                        |
+| `/email/accounts`       | Account settings — connect a mailbox (SMTP+IMAP form), per-account Sync now / Disconnect, live status/last-synced/last-error (Sprint 13).                                                                                                             |
+| `/email/messages`       | The **Inbox** — search, account/direction filters, `DataTable` + pagination, a "Linked to" Contact/Company chip per row, Compose (Sprint 13).                                                                                                         |
+| `/email/messages/[id]`  | Email viewer + **Thread viewer**, combined — every message sharing a thread, oldest first, with Reply pre-filling the same `ComposeDialog` (Sprint 13).                                                                                               |
 
 `/contacts/[id]`, `/companies/[id]`, and (Sprint 5) `/deals/[id]` each
 embed a **Timeline section**
@@ -2746,6 +3143,22 @@ full-width query panel on `/knowledge-base`, just rendered with
   state is a persisted field a user flips repeatedly, not a one-off
   filter.
 
+**Design choices worth calling out (Email, Sprint 13):**
+
+- **A hand-rolled `Dialog`, not a new Radix dependency** — see Email
+  Integration §Architectural decisions above; `ComposeDialog` is the
+  first modal anywhere in this app.
+- **One `ComposeDialog`, not separate New/Reply components** — a reply
+  is a send with `inReplyToMessageId` and pre-filled To/Subject; the
+  same component, same validation, same error handling either way.
+- **Never `dangerouslySetInnerHTML` on a synced email's `bodyHtml`** —
+  see Email Integration §Security; the Thread viewer renders `bodyText`
+  or a tag-stripped extraction, never raw HTML from an untrusted sender.
+- **Email History sits directly above Timeline on Contact/Company
+  pages**, same `Card` shell and compact row list as `EntityTimeline` —
+  reads as one integrated history section without a merged backend
+  query (see Email Integration §Architectural decisions).
+
 The access token is held in memory only (React context), never
 `localStorage` — see `apps/web/lib/auth-context.tsx`. Built with shadcn/ui
 components (Table, Select, Card, Badge) on Tailwind CSS — polished but
@@ -2764,7 +3177,8 @@ agentcrm/
 │   │   │                   pipelines/ (+ new, [id]), settings/ (AI Status — Sprint 6),
 │   │   │                   knowledge-base/ (+ [id] — Sprint 9),
 │   │   │                   automation/ (+ new, [id]/edit — Sprint 10),
-│   │   │                   chat/ (Sprint 11, extended Sprint 12)
+│   │   │                   chat/ (Sprint 11, extended Sprint 12),
+│   │   │                   email/ (+ accounts/, messages/[id] — Sprint 13)
 │   │   ├── components/    app-shell.tsx, data-table.tsx, pagination-controls.tsx,
 │   │   │                    contacts/contact-form.tsx, companies/company-form.tsx,
 │   │   │                    activities/ (activity-card, activity-form, activity-icon,
@@ -2780,9 +3194,12 @@ agentcrm/
 │   │   │                    automation/ (workflow-form.tsx — Sprint 10),
 │   │   │                    chat/ (conversation-sidebar.tsx, chat-thread.tsx — Sprint 11;
 │   │   │                      tool-card.tsx — Sprint 12),
-│   │   │                    ui/ (+ switch.tsx — Sprint 10)
+│   │   │                    email/ (compose-dialog, account-card, connect-account-form,
+│   │   │                      message-bubble, email-history-card — Sprint 13),
+│   │   │                    ui/ (+ switch.tsx — Sprint 10; dialog.tsx — Sprint 13)
 │   │   └── lib/            api-client.ts, auth-context.tsx, format.ts (relative-time/
-│   │                         date-grouping/currency-formatting helpers)
+│   │                         date-grouping/currency-formatting helpers),
+│   │                         strip-html.ts (Sprint 13 — see README §Security)
 │   └── api/             NestJS backend
 │       └── src/
 │           ├── auth/          Register/login/refresh/logout/me, guards, JWT strategy
@@ -2870,9 +3287,26 @@ agentcrm/
 │           │                            (dispatch table into existing business Services),
 │           │                            formatting/ (format-tools-for-prompt),
 │           │                            AgentController (3 routes, its own rate limiter)
+│           ├── email/                   Email Integration — Sprint 13.
+│           │                            email.service.ts (account connect/disconnect/list,
+│           │                            message query/get/thread), email-sync.service.ts
+│           │                            (incremental IMAP sync + threading),
+│           │                            email-send.service.ts (SMTP send + save-sent/
+│           │                            save-failed), email-linking.service.ts
+│           │                            (auto-link by address/domain, read-only),
+│           │                            providers/ (email-provider.interface.ts —
+│           │                            EmailSendProvider/EmailFetchProvider;
+│           │                            smtp.provider.ts wraps nodemailer;
+│           │                            imap.provider.ts wraps imapflow + mailparser),
+│           │                            crypto/ (EmailCredentialCipher — AES-256-GCM),
+│           │                            errors/ (EmailProviderError), repositories/
+│           │                            (EmailAccountsRepository, EmailMessagesRepository),
+│           │                            formatting/ (buildEmailSnippet), dto/,
+│           │                            EmailController (10 routes)
 │           ├── prisma/            PrismaService/PrismaModule
 │           ├── health/             GET /health (public)
-│           └── config/              Environment validation (incl. AI_*/OLLAMA_BASE_URL)
+│           └── config/              Environment validation (incl. AI_*/OLLAMA_BASE_URL,
+│                                       EMAIL_ENCRYPTION_KEY — Sprint 13)
 ├── packages/
 │   ├── config/          Shared ESLint preset for plain TS packages
 │   ├── types/            Shared TypeScript types (Contact, Company, Deal, Pipeline,
@@ -2884,6 +3318,8 @@ agentcrm/
 │   │                       Conversation/ConversationMessage/ChatAnswerResponse (Sprint 11),
 │   │                       AgentResponse/ToolDecision/ToolExecutionResult/
 │   │                       AgentToolDefinition (Sprint 12),
+│   │                       EmailAccount/EmailMessage/EmailAttachment/
+│   │                       ConnectEmailAccountInput/SendEmailInput (Sprint 13),
 │   │                       pagination, etc.) — has a real build step; see note below
 │   └── ui/                Placeholder for a shared component library
 ├── prisma/
@@ -2894,9 +3330,11 @@ agentcrm/
 │   │                        PipelineStage, Deal, DealTag, DealTagAssignment,
 │   │                        Document, DocumentChunk, DocumentQueryLog,
 │   │                        Workflow, WorkflowAction,
-│   │                        Conversation, ConversationMessage
+│   │                        Conversation, ConversationMessage,
+│   │                        EmailAccount, EmailMessage, EmailAttachment
 │   ├── seed.ts               Seeds OWNER/ADMIN/MEMBER roles + permissions (org-management
-│   │                            + ten CRM resource keys granted to every role — Sprint 12)
+│   │                            + ten CRM resource keys granted to every role — Sprint 12;
+│   │                            no new permission for Sprint 13 — see README)
 │   └── migrations/
 ├── docker/
 │   └── postgres/init/       Runs once against an empty Postgres data dir
@@ -2940,7 +3378,7 @@ Run from the repo root:
   files before every commit ([`.husky/pre-commit`](.husky/pre-commit)).
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
   install → lint → typecheck on every push and pull request against `main`.
-- No automated tests yet (explicitly out of scope through Sprint 12) — the
+- No automated tests yet (explicitly out of scope through Sprint 13) — the
   layered architecture (Controller → Service → Repository, everything
   injected) is structured so unit tests can mock each layer's
   dependencies when they're added.

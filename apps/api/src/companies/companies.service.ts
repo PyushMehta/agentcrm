@@ -244,6 +244,21 @@ export class CompaniesService {
     }
   }
 
+  /** Used by EmailLinkingService (Sprint 13) to find the Company an email
+   * address's domain belongs to, without creating one — mirrors
+   * ContactsService.findIdByEmailAddress. An email address's domain (the
+   * part after "@") is matched against Company.domain. */
+  async findIdByDomain(
+    organizationId: string,
+    domain: string,
+  ): Promise<string | null> {
+    const company = await this.companiesRepository.findByDomain(
+      organizationId,
+      domain,
+    );
+    return company?.id ?? null;
+  }
+
   private async assertDomainAvailable(
     organizationId: string,
     domain: string,

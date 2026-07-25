@@ -18,3 +18,4 @@ export * from './documents';
 export * from './workflows';
 export * from './chat';
 export * from './agent';
+export * from './email';

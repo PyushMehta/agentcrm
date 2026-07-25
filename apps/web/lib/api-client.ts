@@ -33,6 +33,10 @@ import type {
   DocumentChunkPreview,
   DocumentsQueryParams,
   DocumentSummary,
+  ConnectEmailAccountInput,
+  EmailAccount,
+  EmailMessage,
+  EmailMessagesQueryParams,
   MoveDealInput,
   OrganizationMember,
   PaginatedResult,
@@ -42,7 +46,9 @@ import type {
   PipelineStage,
   RagQueryInput,
   RenameConversationInput,
+  SendEmailInput,
   SendMessageInput,
+  SyncEmailAccountResult,
   TestWorkflowInput,
   TimelineQueryParams,
   UpdateActivityInput,
@@ -985,4 +991,113 @@ export function listAgentTools(
   accessToken: string,
 ): Promise<AgentToolDefinition[]> {
   return apiFetch('/agent/tools', { accessToken });
+}
+
+// --- Email (Sprint 13) -----------------------------------------------------
+
+export function listEmailAccounts(
+  accessToken: string,
+): Promise<EmailAccount[]> {
+  return apiFetch('/email/accounts', { accessToken });
+}
+
+export function connectEmailAccount(
+  accessToken: string,
+  input: ConnectEmailAccountInput,
+): Promise<EmailAccount> {
+  return apiFetch('/email/accounts', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function disconnectEmailAccount(
+  accessToken: string,
+  id: string,
+): Promise<void> {
+  return apiFetch(`/email/accounts/${id}`, { method: 'DELETE', accessToken });
+}
+
+export function syncEmailAccount(
+  accessToken: string,
+  id: string,
+): Promise<SyncEmailAccountResult> {
+  return apiFetch(`/email/accounts/${id}/sync`, {
+    method: 'POST',
+    accessToken,
+  });
+}
+
+export function sendEmail(
+  accessToken: string,
+  accountId: string,
+  input: SendEmailInput,
+): Promise<EmailMessage> {
+  return apiFetch(`/email/accounts/${accountId}/send`, {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+function buildEmailMessagesQueryString(
+  params: EmailMessagesQueryParams,
+): string {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.limit) search.set('limit', String(params.limit));
+  if (params.search) search.set('search', params.search);
+  if (params.emailAccountId)
+    search.set('emailAccountId', params.emailAccountId);
+  if (params.contactId) search.set('contactId', params.contactId);
+  if (params.companyId) search.set('companyId', params.companyId);
+  if (params.threadId) search.set('threadId', params.threadId);
+  if (params.direction) search.set('direction', params.direction);
+  if (params.sortOrder) search.set('sortOrder', params.sortOrder);
+  const qs = search.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function listEmailMessages(
+  accessToken: string,
+  params: EmailMessagesQueryParams,
+): Promise<PaginatedResult<EmailMessage>> {
+  return apiFetch(`/email/messages${buildEmailMessagesQueryString(params)}`, {
+    accessToken,
+  });
+}
+
+export function getEmailMessage(
+  accessToken: string,
+  id: string,
+): Promise<EmailMessage> {
+  return apiFetch(`/email/messages/${id}`, { accessToken });
+}
+
+export function getEmailThread(
+  accessToken: string,
+  id: string,
+): Promise<EmailMessage[]> {
+  return apiFetch(`/email/messages/${id}/thread`, { accessToken });
+}
+
+export function getContactEmailHistory(
+  accessToken: string,
+  contactId: string,
+  limit = 10,
+): Promise<EmailMessage[]> {
+  return apiFetch(`/email/contacts/${contactId}/history?limit=${limit}`, {
+    accessToken,
+  });
+}
+
+export function getCompanyEmailHistory(
+  accessToken: string,
+  companyId: string,
+  limit = 10,
+): Promise<EmailMessage[]> {
+  return apiFetch(`/email/companies/${companyId}/history?limit=${limit}`, {
+    accessToken,
+  });
 }

@@ -37,6 +37,13 @@ export interface EnvironmentVariables {
   // "configured" for `local` means "a server is expected to be reachable
   // here," not "a key is present" — see AiConfigService.isProviderConfigured.
   OLLAMA_BASE_URL: string;
+
+  // --- Email layer (see src/email — Sprint 13 Email Integration) ---
+  // AES-256-GCM key used to encrypt SMTP/IMAP passwords at rest (see
+  // EmailCredentialCipher) — required, unlike the AI_* keys above, since
+  // the Email module has no "unconfigured, degrade gracefully" mode: a
+  // connected mailbox's password must always be encryptable.
+  EMAIL_ENCRYPTION_KEY: string;
 }
 
 const VALID_NODE_ENVS: NodeEnv[] = ['development', 'test', 'production'];
@@ -74,6 +81,24 @@ function readPem(value: string | undefined, name: string): string {
     throw new Error(`${name} does not look like a PEM-encoded key.`);
   }
   return pem;
+}
+
+/**
+ * A 32-byte AES-256 key, stored in .env as 64 hex characters (the standard
+ * encoding for a raw symmetric key in an env var — unambiguous, no
+ * base64 padding/charset surprises). Same "must look right or throw"
+ * discipline as readPem() above.
+ */
+function readHexKey(value: string | undefined, name: string): string {
+  if (!value) {
+    throw new Error(`${name} is required. See apps/api/.env.example.`);
+  }
+  if (!/^[0-9a-fA-F]{64}$/.test(value)) {
+    throw new Error(
+      `${name} must be exactly 64 hex characters (32 bytes for AES-256). Generate one with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`,
+    );
+  }
+  return value;
 }
 
 /**
@@ -202,6 +227,11 @@ export function validateEnv(
   const ollamaBaseUrl =
     (config.OLLAMA_BASE_URL as string | undefined) ?? 'http://localhost:11434';
 
+  const emailEncryptionKey = readHexKey(
+    config.EMAIL_ENCRYPTION_KEY as string | undefined,
+    'EMAIL_ENCRYPTION_KEY',
+  );
+
   return {
     NODE_ENV: nodeEnv as NodeEnv,
     PORT: port,
@@ -225,5 +255,6 @@ export function validateEnv(
     ANTHROPIC_API_KEY: config.ANTHROPIC_API_KEY as string | undefined,
     GEMINI_API_KEY: config.GEMINI_API_KEY as string | undefined,
     OLLAMA_BASE_URL: ollamaBaseUrl,
+    EMAIL_ENCRYPTION_KEY: emailEncryptionKey,
   };
 }

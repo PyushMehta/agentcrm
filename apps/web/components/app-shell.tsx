@@ -15,6 +15,7 @@ const NAV_LINKS = [
   { href: '/knowledge-base', label: 'Knowledge Base' },
   { href: '/automation', label: 'Automation' },
   { href: '/chat', label: 'Chat' },
+  { href: '/email', label: 'Email' },
   { href: '/settings', label: 'Settings' },
 ];
 

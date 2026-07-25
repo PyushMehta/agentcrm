@@ -18,6 +18,7 @@ import { RagModule } from './rag/rag.module';
 import { WorkflowsModule } from './workflows/workflows.module';
 import { ChatModule } from './chat/chat.module';
 import { AgentModule } from './agent/agent.module';
+import { EmailModule } from './email/email.module';
 import { HealthModule } from './health/health.module';
 
 @Module({
@@ -51,6 +52,7 @@ import { HealthModule } from './health/health.module';
     WorkflowsModule,
     ChatModule,
     AgentModule,
+    EmailModule,
     HealthModule,
   ],
 })

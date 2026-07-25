@@ -11,6 +11,7 @@ import {
   getContactTimeline,
   getContactSummary,
   getContactFollowUpEmail,
+  getContactEmailHistory,
   ApiError,
 } from '@/lib/api-client';
 import { AppShell } from '@/components/app-shell';
@@ -21,6 +22,7 @@ import { EntityTimeline } from '@/components/activities/entity-timeline';
 import { AiSummaryCard } from '@/components/ai/ai-summary-card';
 import { AiAssistantCard } from '@/components/ai/ai-assistant-card';
 import { EmailDraftContent } from '@/components/ai/email-draft-content';
+import { EmailHistoryCard } from '@/components/email/email-history-card';
 import { Mail } from 'lucide-react';
 
 export default function ViewContactPage({
@@ -151,6 +153,14 @@ export default function ViewContactPage({
                 icon={Mail}
                 fetchResult={getContactFollowUpEmail}
                 renderResult={(result) => <EmailDraftContent result={result} />}
+              />
+            )}
+
+            {session && (
+              <EmailHistoryCard
+                fetchHistory={() =>
+                  getContactEmailHistory(session.accessToken, id)
+                }
               />
             )}
 
