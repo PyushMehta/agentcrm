@@ -12,6 +12,7 @@ import {
   ContactSort,
 } from './contacts.repository';
 import { TagsRepository } from './repositories/tags.repository';
+import type { PrismaTransactionClient } from '../prisma/prisma.service';
 import { CreateContactDto } from './dto/create-contact.dto';
 import { UpdateContactDto } from './dto/update-contact.dto';
 import { QueryContactsDto } from './dto/query-contacts.dto';
@@ -37,6 +38,16 @@ import type { WorkflowEventEntity } from '../workflows/interfaces/workflow-event
  * Workflow's actions finish before the request returns — see
  * DealsService's matching class comment for the full "why an event bus,
  * not a direct call" reasoning.
+ *
+ * Sprint 16: `create`'s optional `options.client` lets
+ * `ImportExecutorService` (apps/api/src/import-export/) run many
+ * `create()` calls inside one shared `prisma.$transaction()` — true
+ * "all rows or none" atomicity, reusing this exact method (dedup
+ * checking, tag resolution) rather than a parallel bulk-insert path.
+ * `options.emitEvents` (default `true`) lets a bulk import opt out of
+ * firing one `CONTACT_CREATED` event — and therefore one Notification
+ * and one Workflow run — per imported row; every other caller is
+ * unaffected by either option.
  */
 @Injectable()
 export class ContactsService {
@@ -52,9 +63,17 @@ export class ContactsService {
     organizationId: string,
     createdById: string,
     dto: CreateContactDto,
+    options?: { client?: PrismaTransactionClient; emitEvents?: boolean },
   ): Promise<ContactResponseDto> {
+    const client = options?.client;
+
     if (dto.email) {
-      await this.assertEmailAvailable(organizationId, dto.email);
+      await this.assertEmailAvailable(
+        organizationId,
+        dto.email,
+        undefined,
+        client,
+      );
     }
 
     if (dto.companyId) {
@@ -68,28 +87,34 @@ export class ContactsService {
       organizationId,
       createdById,
       dto.tags ?? [],
+      client,
     );
 
-    const contact = await this.contactsRepository.create({
-      organizationId,
-      createdById,
-      firstName: dto.firstName,
-      lastName: dto.lastName,
-      email: dto.email,
-      phone: dto.phone,
-      companyId: dto.companyId,
-      jobTitle: dto.jobTitle,
-      status: dto.status,
-      source: dto.source,
-      notes: dto.notes,
-      website: dto.website,
-      linkedin: dto.linkedin,
-      timezone: dto.timezone,
-      tagIds: tags.map((tag) => tag.id),
-    });
+    const contact = await this.contactsRepository.create(
+      {
+        organizationId,
+        createdById,
+        firstName: dto.firstName,
+        lastName: dto.lastName,
+        email: dto.email,
+        phone: dto.phone,
+        companyId: dto.companyId,
+        jobTitle: dto.jobTitle,
+        status: dto.status,
+        source: dto.source,
+        notes: dto.notes,
+        website: dto.website,
+        linkedin: dto.linkedin,
+        timezone: dto.timezone,
+        tagIds: tags.map((tag) => tag.id),
+      },
+      client,
+    );
 
     const response = ContactResponseDto.fromEntity(contact);
-    await this.emitWorkflowEvent(organizationId, createdById, response);
+    if (options?.emitEvents !== false) {
+      await this.emitWorkflowEvent(organizationId, createdById, response);
+    }
     return response;
   }
 
@@ -258,11 +283,13 @@ export class ContactsService {
     organizationId: string,
     email: string,
     excludeContactId?: string,
+    client?: PrismaTransactionClient,
   ): Promise<void> {
     const existing = await this.contactsRepository.findByEmail(
       organizationId,
       email,
       excludeContactId,
+      client,
     );
     if (existing) {
       throw new ConflictException(

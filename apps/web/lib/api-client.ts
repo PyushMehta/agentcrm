@@ -40,6 +40,15 @@ import type {
   EmailAccount,
   EmailMessage,
   EmailMessagesQueryParams,
+  CreateFieldMappingInput,
+  DataImportEntityType,
+  DataImportRecord,
+  ExportRequestInput,
+  FieldMappingDict,
+  FieldMappingRecord,
+  ImportHistoryQueryParams,
+  ImportExecuteResult,
+  ImportPreviewResult,
   Lead,
   LeadsQueryParams,
   MarkAllReadResult,
@@ -1231,4 +1240,159 @@ export function getAiLeadScore(
   id: string,
 ): Promise<AiLeadScoreResponse> {
   return apiFetch(`/ai/leads/${id}/score`, { accessToken });
+}
+
+// --- Import / Export (Sprint 16) ---------------------------------------
+
+interface ImportRequestParams {
+  file: File;
+  entityType: DataImportEntityType;
+  fieldMapping: FieldMappingDict;
+  defaultPipelineId?: string;
+  defaultStageId?: string;
+  mappingName?: string;
+}
+
+function buildImportFormData(params: ImportRequestParams): FormData {
+  const formData = new FormData();
+  formData.append('file', params.file);
+  formData.append('entityType', params.entityType);
+  formData.append('fieldMapping', JSON.stringify(params.fieldMapping));
+  if (params.defaultPipelineId)
+    formData.append('defaultPipelineId', params.defaultPipelineId);
+  if (params.defaultStageId)
+    formData.append('defaultStageId', params.defaultStageId);
+  if (params.mappingName) formData.append('mappingName', params.mappingName);
+  return formData;
+}
+
+/** Shared by preview/execute — a file upload, so this builds its own
+ * `fetch` call rather than going through `apiFetch` (which always
+ * JSON-encodes its body): the browser must set `multipart/form-data`'s
+ * boundary itself, same reasoning as Sprint 9's `uploadDocument`. */
+async function importFetch<T>(
+  path: string,
+  accessToken: string,
+  params: ImportRequestParams,
+): Promise<T> {
+  const response = await fetch(`${API_URL}${path}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { Authorization: `Bearer ${accessToken}` },
+    body: buildImportFormData(params),
+  });
+
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message =
+      payload && typeof payload === 'object' && 'message' in payload
+        ? extractMessage((payload as { message: unknown }).message)
+        : `Request failed with status ${response.status}`;
+    throw new ApiError(response.status, message);
+  }
+  return payload as T;
+}
+
+export function previewImport(
+  accessToken: string,
+  params: ImportRequestParams,
+): Promise<ImportPreviewResult> {
+  return importFetch('/import/preview', accessToken, params);
+}
+
+export function executeImport(
+  accessToken: string,
+  params: ImportRequestParams,
+): Promise<ImportExecuteResult> {
+  return importFetch('/import/execute', accessToken, params);
+}
+
+export function listImportHistory(
+  accessToken: string,
+  params: ImportHistoryQueryParams,
+): Promise<PaginatedResult<DataImportRecord>> {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.limit) search.set('limit', String(params.limit));
+  if (params.status) search.set('status', params.status);
+  if (params.entityType) search.set('entityType', params.entityType);
+  const qs = search.toString();
+  return apiFetch(`/import/history${qs ? `?${qs}` : ''}`, { accessToken });
+}
+
+export function createFieldMapping(
+  accessToken: string,
+  input: CreateFieldMappingInput,
+): Promise<FieldMappingRecord> {
+  return apiFetch('/import/mappings', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function listFieldMappings(
+  accessToken: string,
+  entityType?: DataImportEntityType,
+): Promise<FieldMappingRecord[]> {
+  return apiFetch(
+    `/import/mappings${entityType ? `?entityType=${entityType}` : ''}`,
+    { accessToken },
+  );
+}
+
+export function deleteFieldMapping(
+  accessToken: string,
+  id: string,
+): Promise<void> {
+  return apiFetch(`/import/mappings/${id}`, {
+    method: 'DELETE',
+    accessToken,
+  });
+}
+
+/**
+ * Downloads an export as a real browser file-save, not just a data
+ * fetch — the one `api-client.ts` function with this side effect,
+ * justified by exports having no other meaningful return value (see
+ * README.md "Import / Export §Frontend overview"). Reads the filename
+ * from `Content-Disposition` rather than guessing it, so it always
+ * matches what `ExportService` actually named the file.
+ */
+export async function downloadExport(
+  accessToken: string,
+  input: ExportRequestInput,
+): Promise<void> {
+  const response = await fetch(`${API_URL}/export`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(input),
+  });
+
+  if (!response.ok) {
+    const payload: unknown = await response.json().catch(() => null);
+    const message =
+      payload && typeof payload === 'object' && 'message' in payload
+        ? extractMessage((payload as { message: unknown }).message)
+        : `Request failed with status ${response.status}`;
+    throw new ApiError(response.status, message);
+  }
+
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const match = /filename="([^"]+)"/.exec(disposition);
+  const filename = match ? match[1] : `export.${input.format}`;
+
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }

@@ -8,6 +8,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import type { Prisma, PipelineStage } from '@prisma/client';
 import { DealsRepository, DealFilters, DealSort } from './deals.repository';
 import { DealTagsRepository } from './repositories/deal-tags.repository';
+import type { PrismaTransactionClient } from '../prisma/prisma.service';
 import { CreateDealDto } from './dto/create-deal.dto';
 import { UpdateDealDto } from './dto/update-deal.dto';
 import { MoveDealDto } from './dto/move-deal.dto';
@@ -72,11 +73,18 @@ export class DealsService {
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
+  /** Sprint 16: `options.client`/`options.emitEvents` exist purely so
+   * `ImportExecutorService` can run many `create()` calls inside one
+   * shared transaction, without firing one `DEAL_CREATED` event per
+   * imported row — see the matching note on `ContactsService.create`. */
   async create(
     organizationId: string,
     createdById: string,
     dto: CreateDealDto,
+    options?: { client?: PrismaTransactionClient; emitEvents?: boolean },
   ): Promise<DealResponseDto> {
+    const client = options?.client;
+
     await this.pipelinesService.assertBelongsToOrganization(
       dto.pipelineId,
       organizationId,
@@ -109,42 +117,48 @@ export class DealsService {
       organizationId,
       createdById,
       dto.tags ?? [],
+      client,
     );
 
     const derived = this.deriveStatusFields(stage);
 
-    const deal = await this.dealsRepository.create({
-      organizationId,
-      createdById,
-      pipelineId: dto.pipelineId,
-      stageId: dto.stageId,
-      companyId: dto.companyId,
-      primaryContactId: dto.primaryContactId,
-      ownerId,
-      name: dto.name,
-      description: dto.description,
-      value:
-        dto.value === undefined ? undefined : BigInt(Math.round(dto.value)),
-      currency: dto.currency,
-      probability: dto.probability,
-      expectedCloseDate: dto.expectedCloseDate
-        ? new Date(dto.expectedCloseDate)
-        : undefined,
-      priority: dto.priority,
-      status: derived.status,
-      wonAt: derived.wonAt ?? undefined,
-      lostAt: derived.lostAt ?? undefined,
-      metadata: dto.metadata as Prisma.InputJsonValue | undefined,
-      tagIds: tags.map((tag) => tag.id),
-    });
+    const deal = await this.dealsRepository.create(
+      {
+        organizationId,
+        createdById,
+        pipelineId: dto.pipelineId,
+        stageId: dto.stageId,
+        companyId: dto.companyId,
+        primaryContactId: dto.primaryContactId,
+        ownerId,
+        name: dto.name,
+        description: dto.description,
+        value:
+          dto.value === undefined ? undefined : BigInt(Math.round(dto.value)),
+        currency: dto.currency,
+        probability: dto.probability,
+        expectedCloseDate: dto.expectedCloseDate
+          ? new Date(dto.expectedCloseDate)
+          : undefined,
+        priority: dto.priority,
+        status: derived.status,
+        wonAt: derived.wonAt ?? undefined,
+        lostAt: derived.lostAt ?? undefined,
+        metadata: dto.metadata as Prisma.InputJsonValue | undefined,
+        tagIds: tags.map((tag) => tag.id),
+      },
+      client,
+    );
 
     const response = DealResponseDto.fromEntity(deal);
-    await this.emitWorkflowEvent(
-      'DEAL_CREATED',
-      organizationId,
-      createdById,
-      this.buildDealEventEntity(response, stage),
-    );
+    if (options?.emitEvents !== false) {
+      await this.emitWorkflowEvent(
+        'DEAL_CREATED',
+        organizationId,
+        createdById,
+        this.buildDealEventEntity(response, stage),
+      );
+    }
     return response;
   }
 

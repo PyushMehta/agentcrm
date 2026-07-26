@@ -2,30 +2,28 @@
 
 An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 
-> **Status:** Sprint 15 — Lead Management. Multi-tenant auth (Sprint 1),
-> Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3), Activities &
-> Timeline (Sprint 4), a full sales pipeline with Kanban board
-> (Sprint 5), the AI provider/prompt/tool architecture (Sprint 6),
+> **Status:** Sprint 16 — CSV/JSON Import & Export. Multi-tenant auth
+> (Sprint 1), Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3),
+> Activities & Timeline (Sprint 4), a full sales pipeline with Kanban
+> board (Sprint 5), the AI provider/prompt/tool architecture (Sprint 6),
 > structured AI Summaries (Sprint 7), AI-assisted sales recommendations
 > (Sprint 8), a real, persistent RAG knowledge base (Sprint 9),
 > automation Workflows (Sprint 10), a multi-turn AI Chat Assistant
 > (Sprint 11), an AI Agent that can call **one** registered CRM tool per
 > message (Sprint 12), a real SMTP+IMAP mailbox integration (Sprint 13),
 > an in-app notification system reacting to 16 events across every
-> module (Sprint 14), and now lead scoring, conversion tracking, and
-> source attribution — with **no new Leads table**: a "lead" is simply
-> a `Contact` with `status: LEAD`, plus two new nullable columns
-> (`leadScore`, `convertedAt`). Scoring is AI-optional — `GET
-/ai/leads/:id/score` routes through the same `AiService` →
-> `ModelRouter` → `Provider` chain every other AI feature uses and
-> degrades to `status: 'unavailable'` on any failure — with an
-> always-available, no-external-dependency rule-based algorithm as the
-> real fallback. Converting a lead emits `LEAD_CONVERTED` over the same
-> `EventEmitter2` bus Sprint 14's Notifications already listens on — the
-> 17th notification source, and the first added after Sprint 14 shipped,
-> proving that extension point actually works. **Still no agent memory,
+> module (Sprint 14), lead scoring and conversion tracking with no new
+> Leads table (Sprint 15), and now transactional CSV/JSON import with
+> reusable field mappings, plus CSV/JSON export — all built on the same
+> `CreateContactDto`/`CreateCompanyDto`/`CreateDealDto` validation and
+> the same `ContactsService`/`CompaniesService`/`DealsService.create()`
+> write path the REST API itself uses, so nothing about Contact/Company/
+> Deal business rules is reimplemented for import. An import either
+> creates every valid row or none at all — validated up front, executed
+> inside one database transaction — and every executed import is logged
+> to a permanent `DataImport` audit trail. **Still no agent memory,
 > multi-tool planning, background jobs, WebSockets, real streaming, or
-> AI-generated email replies** — see [Lead Management](#lead-management)
+> AI-generated email replies** — see [Import / Export](#import--export)
 > below and [`docs/`](docs/) for product and architecture documentation,
 > starting with [`docs/01_PRD.md`](docs/01_PRD.md).
 
@@ -3507,6 +3505,322 @@ Every checklist item verified against real data, not mocked:
 - `pnpm build` / `pnpm lint` / `pnpm exec tsc --noEmit` all pass clean,
   repo-wide, for every app and package.
 
+## Import / Export
+
+Sprint 16. Transactional CSV/JSON import with reusable field mappings,
+plus CSV/JSON export — for migrating off another CRM, bulk-loading test
+data, or exporting for backup/GDPR portability.
+
+### Scope boundary
+
+**Transactional, synchronous, no background workers** — an import
+either creates every valid row or none at all, inside one HTTP request.
+**No parallel validation** — every row is validated against the exact
+same `CreateContactDto`/`CreateCompanyDto`/`CreateDealDto` classes
+`POST /contacts`/`/companies`/`/deals` validate against. **No new
+permissions** — `contact:write`/`company:write`/`deal:write` exist as
+seeded keys, but (matching every other domain controller in this
+codebase) this app has never enforced a permission decorator on a REST
+route; Import/Export inherits that same posture. **Forward-compatible
+with Sprint 17's custom fields** — see Architectural decisions.
+
+### Architecture
+
+```
+POST /import/preview, POST /import/execute
+        │ multipart/form-data: file + entityType + fieldMapping (+ Deal defaults)
+        ▼
+ImportExportController ──► ImportService
+                               │
+                               ├─► parseCsv / parseJson          (utils/)
+                               ├─► mapFields → normalizeRow       (utils/)
+                               ├─► *ImportValidator.validate()    (validators/)
+                               │     └─► validateAgainstDto()      (the exact
+                               │           CreateContactDto/CreateCompanyDto/
+                               │           CreateDealDto class-validator run)
+                               │
+                               │  preview/dry-run stops here — nothing written
+                               │
+                               └─► prisma.$transaction(async (tx) => {
+                                     for each valid row:
+                                       ContactsService/CompaniesService/
+                                       DealsService.create(..., {
+                                         client: tx, emitEvents: false,
+                                       })
+                                   })
+                               └─► DataImportRepository.create()   (audit row,
+                                     written whether the import succeeded
+                                     or was rolled back)
+
+POST /export
+        ▼
+ImportExportController ──► ExportService ──► ContactsService/CompaniesService/
+                                              DealsService.findAll()  (same
+                                              query the list pages use)
+```
+
+### Import flow
+
+1. **Upload** — a `.csv` or `.json` file, validated by extension (never
+   client-declared MIME type — same posture as Sprint 9's
+   `DocumentsService`), max 10MB.
+2. **Field mapping** — `{"First Name": "firstName", ...}`, built in the
+   wizard's UI or supplied directly. A `companyId`/`primaryContactId`
+   cell that isn't a UUID is resolved as a free-text Company name /
+   Contact email respectively (`CompaniesService.findIdByName`,
+   `ContactsService.findIdByEmailAddress`) — never a fuzzy match, never
+   silently invented.
+3. **Normalize** — `normalizeRow` coerces CSV strings into the types
+   `CreateXDto` expects (numbers, comma-separated tag lists,
+   `snake case` → `SCREAMING_SNAKE_CASE` for enum-shaped columns);
+   deliberately leaves dates untouched so `@IsISO8601` is the one source
+   of truth for "is this a valid date."
+4. **Validate** — every row runs through `validateAgainstDto`, which
+   mirrors `main.ts`'s global `ValidationPipe` exactly (`whitelist`,
+   `forbidNonWhitelisted`, `enableImplicitConversion`) — an imported row
+   is rejected for an unmapped/unknown field the same way a malformed
+   API request body would be.
+5. **Preview (dry-run)** — `POST /import/preview` returns
+   `{valid, invalid, preview (first 10 rows), errors}` and writes
+   nothing — verified live (see Verification report) by confirming zero
+   new Contacts existed after a preview call.
+6. **Execute** — `POST /import/execute` re-runs the exact same
+   validation, and ONLY if every row passed, opens one
+   `prisma.$transaction()` and calls
+   `ContactsService`/`CompaniesService`/`DealsService.create()` once per
+   row inside it. A `DataImport` audit row is written either way
+   (`SUCCESS` with a real `recordCount`, or `FAILED` with
+   `errorsSummary`/`errorsDetail`).
+
+### Deal imports — the "trickier" one
+
+A Deal's `pipelineId`/`stageId` are required, and a CSV essentially
+never carries valid UUIDs for either. This sprint's resolution: the
+import request supplies one `defaultPipelineId`/`defaultStageId` pair
+(chosen once, in the wizard), applied to every row that doesn't map a
+valid pair of its own — there is deliberately no per-row "Stage Name"
+resolution this sprint. `companyId`/`primaryContactId` get the same
+name/email lookup treatment `ContactImportValidator` uses.
+
+### API summary
+
+| Method | Route                  | Notes                                                                                                                                                                                                                                                 |
+| ------ | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| POST   | `/import/preview`      | Dry-run — validates, never writes.                                                                                                                                                                                                                    |
+| POST   | `/import/execute`      | Transactional — all valid rows or none; writes a `DataImport` audit row either way.                                                                                                                                                                   |
+| GET    | `/import/history`      | Paginated audit trail, `status`/`entityType` filters. Each row already carries its own `errorsDetail` — no separate detail route exists.                                                                                                              |
+| POST   | `/import/mappings`     | Save a reusable `{name, entityType, mapping}`. `409` on a duplicate name for that entityType.                                                                                                                                                         |
+| GET    | `/import/mappings`     | List saved mappings, optional `entityType` filter.                                                                                                                                                                                                    |
+| DELETE | `/import/mappings/:id` | `404` (not `403`) for a foreign or nonexistent mapping.                                                                                                                                                                                               |
+| POST   | `/export`              | JSON body (`entityType`, `format`, `filters?`), file download response. A POST rather than the brief's literal "Query:" wording — `filters` is a real nested object, and Export has no file upload forcing `multipart/form-data` the way Import does. |
+
+### Frontend overview
+
+`/admin/import-export` — four tabs, no dedicated `Tabs` UI primitive
+(none exists in this codebase; a plain button group + local state is
+the hand-rolled equivalent, same posture as Sprint 13's `Dialog`):
+
+- **Import** — `ImportWizard`, the brief's exact 5 steps. Column names
+  for step 2 are read client-side from the file's first line/JSON keys
+  (`extractFileColumns`) purely to populate the mapping UI — the
+  authoritative parse still happens server-side on every API call.
+- **Export** — `ExportPanel`, a plain in-tab form (not a second modal —
+  the tab itself is already the "opened" surface). `downloadExport`
+  triggers a real browser file-save via a Blob URL.
+- **History** — `ImportHistoryTable`, click a row to expand its
+  `errorsDetail`/`errorsSummary`/field mapping inline (no separate
+  detail endpoint needed — see API summary).
+- **Field Mappings** — `FieldMappingsPanel`, list/delete saved
+  mappings, plus a raw-JSON create form for a source system you already
+  know the columns for without running an import first (the _guided_
+  way to save one is inline, at the end of a successful preview in the
+  wizard itself).
+
+### Architectural decisions
+
+- **Validation reuses the real DTOs, not a parallel schema** —
+  `validateAgainstDto` runs `plainToInstance` + `validate` against
+  `CreateContactDto`/`CreateCompanyDto`/`CreateDealDto` directly, with
+  the same options `main.ts`'s global `ValidationPipe` uses. A future
+  change to one of those DTOs (a new required field, a stricter format)
+  automatically tightens import validation too — there is no second
+  place to remember to update.
+- **Writes reuse the real Services, extended with an optional
+  transaction client** — `ContactsService.create`/
+  `CompaniesService.create`/`DealsService.create` each gained an
+  `options?: {client?, emitEvents?}` parameter (Sprint 16), threaded
+  through to every Repository call they already make (dedup checks, tag
+  resolution, the insert itself). `ImportExecutorService` is what calls
+  `create()` many times inside one shared `prisma.$transaction()` — the
+  same dedup-checking, tag-handling code path `POST /contacts` uses,
+  just made transaction-aware. `emitEvents: false` is the other half of
+  that same option: a 100-row import doesn't fire 100
+  `CONTACT_CREATED` events (and therefore 100 Notifications and 100
+  Workflow runs) — every other caller of `create()` is unaffected by
+  either option (both default to the pre-Sprint-16 behavior).
+- **A second Repository-adjacent lookup, not a new Repository per
+  table** — `CompaniesRepository.findByName`/`CompaniesService.
+findIdByName` are small, additive methods on the modules that already
+  own Company data — reusing Sprint 13's `findIdByDomain`/Sprint 15's
+  `findIdByEmailAddress` precedent for "a narrow, cross-module-safe
+  lookup wrapper," not a parallel data-access path.
+  `ContactsService.findIdByEmailAddress` already existed from Sprint 13
+  and needed no changes.
+- **`GET /export` is a `POST`** — the brief's own literal wording says
+  "Query:", but `filters` is a real nested object
+  (`{search, status, createdFrom, createdTo}`), and every other multi-
+  field, non-file request in this codebase already takes a JSON body,
+  not a flattened query string. Documented here rather than silently
+  deviating.
+- **Forward-compatible with Sprint 17's custom fields, on purpose** —
+  `normalizeRow`'s per-entityType field lists and `validateAgainstDto`'s
+  generic `dtoClass` parameter are both extension points a future
+  custom-fields DTO can plug into without a redesign; this sprint adds
+  no placeholder column or speculative schema for fields that don't
+  exist yet (see docs/02_DATABASE.md's "don't build for hypothetical
+  future requirements" — Sprint 17 will extend, not this one guess).
+
+### Performance considerations
+
+- **One `prisma.$transaction()` per import, not one per row** — 1000
+  `create()` calls share a single database transaction; Prisma's
+  default 5s interactive-transaction timeout is raised to 60s for this
+  specific call (`IMPORT_TRANSACTION_TIMEOUT_MS`) since real work
+  (dedup reads, tag get-or-create, the insert) happens per row.
+- **Export pages through the exact same `findAll()` the list UI
+  uses**, 500 rows at a time, rather than one unbounded query — real
+  pagination round trips, not an in-memory dump of the whole table.
+- **`createdFrom`/`createdTo` filter in-memory, after fetching** — a
+  deliberate, documented trade-off (see `ExportService`'s class
+  comment) rather than adding a fourth Repository filter dimension
+  three Repositories didn't otherwise need for one occasional,
+  admin-triggered feature.
+- **Indexes**: `@@index([organizationId, createdAt])` and
+  `@@index([organizationId, status])` on `DataImport` match its two
+  real query shapes — the history feed and the status filter.
+
+### Security considerations
+
+- **Organization scoping everywhere** — every `DataImportRepository`/
+  `FieldMappingRepository` method requires `organizationId`; verified
+  live with a second registered Organization (empty history, empty
+  mappings list, `404` — not `403` — on a cross-org mapping delete or a
+  cross-org export).
+- **Files never touch disk** — `memoryStorage()`, same as Sprint 9's
+  document uploads; nothing is written anywhere the process doesn't
+  already control.
+- **Sensitive data in exports** — an export is exactly as sensitive as
+  the underlying Contact/Company/Deal data already is; it inherits the
+  same Organization scoping and carries no field the API doesn't
+  already return elsewhere. No credential, password, or encrypted
+  value (e.g. Sprint 13's email credentials) is ever part of any
+  export.
+- **`Content-Disposition` needed an explicit CORS exposure** — caught
+  via a real Playwright download, not by inspection: a browser hides
+  every response header from JS on a cross-origin fetch except a small
+  safelisted set, and `Content-Disposition` isn't in it by default.
+  Fixed with `exposedHeaders: ['Content-Disposition']` in `main.ts`'s
+  CORS config — the export file's _body_ was never blocked, only the
+  real filename was silently falling back to a generic one before this
+  fix.
+
+### Interview questions
+
+- **"Why transactional import instead of partial success?"** — Any
+  partial state is ambiguous to recover from (which rows already
+  exist? which do I re-upload?). Validating every row up front, then
+  writing all-or-nothing inside one transaction, means a failed import
+  is always safe to just fix and re-run from scratch.
+- **"How do you validate imported data against the same rules as REST
+  API input?"** — `validateAgainstDto` runs the literal
+  `CreateContactDto`/`CreateCompanyDto`/`CreateDealDto` classes through
+  `class-transformer`/`class-validator` with the same options
+  `main.ts`'s global pipe uses — not a hand-written parallel schema.
+- **"What happens if row 42 has an invalid email? How is that reported
+  to the user?"** — `{rowNumber: 42, field: "email", reason: "Email
+must be a valid email address."}` in the response's `errors` array
+  (preview) or the `DataImport.errorsDetail` audit column (execute);
+  nothing is created.
+- **"Why store field mappings separately?"** — A fork migrating from
+  the same source system repeatedly (HubSpot, Salesforce, a nightly
+  backup export) names the mapping once and never re-maps columns by
+  hand again — `FieldMapping` is scoped to `(Organization, name,
+entityType)`, reusable across every future import of that shape.
+- **"How do you handle CSV encoding (UTF-8 vs. Latin-1)?"** — `csv-
+parse`'s `bom: true` strips a UTF-8 byte-order mark (the single most
+  common "valid CSV that fails to parse" cause, from Excel exports);
+  genuine non-UTF-8 encodings are out of scope this sprint — the file
+  is read as UTF-8, and a mis-encoded file surfaces as garbled values
+  the row-level validator rejects, not a crash.
+- **"Can a user import 1 million records? What's the practical
+  limit?"** — Not comfortably in this sprint's synchronous, single-
+  transaction design — `DataImportStatus.PENDING` exists in the schema
+  specifically as the forward-compatible seam for a future async/
+  background-job import path; the practical ceiling today is whatever
+  fits inside the 60s transaction timeout, likely low thousands of rows
+  depending on entity complexity.
+- **"How does export handle relationships (e.g. Contact → Company)?"**
+  — JSON keeps the real nested object the API already returns (company
+  summary, tags array, createdBy); CSV flattens to `companyId`+
+  `companyName` columns and semicolon-joined tags, since CSV has no
+  concept of nesting — see `ExportService`'s "CSV flattening" comment.
+- **"Why is Import/Export an Admin-only feature, or is it open to all
+  users?"** — Open to any authenticated Organization member, per the
+  brief's own "no `import:write` gate invented" — same posture as
+  every other domain controller in this codebase (Contacts, Companies,
+  Deals themselves have no permission decorator either).
+
+### Verification report
+
+Every checklist item verified against real data, not mocked:
+
+- Uploaded a real 2-row Contact CSV (with a `Company` column) →
+  `POST /import/preview` correctly resolved "Acme Inc" to a real
+  Company id and correctly rejected "TechCorp" with
+  `{rowNumber: 3, field: "companyId", reason: 'Company "TechCorp" was
+not found in this organization.'}` (1 valid, 1 invalid) — created
+  the missing Company, re-previewed → 2 valid, 0 invalid.
+- Confirmed the dry-run truly has no side effects: `GET /contacts`
+  showed 0 matching rows both before and after the preview call.
+- `POST /import/execute` → `{recordCount: 2, status: "SUCCESS"}`; both
+  Contacts confirmed real via `GET /contacts`, with real resolved
+  `companyId`s.
+- Confirmed the `DataImport` audit row and the auto-saved
+  `FieldMapping` (via the request's `mappingName`) both exist and are
+  correct via `GET /import/history` / `GET /import/mappings`.
+- **Rollback, case 1** — a 2-row file with one genuinely invalid email
+  → `422`, zero rows created (validation-phase rejection, before any
+  transaction opens).
+- **Rollback, case 2 (the real transactional case)** — two rows with
+  the _same_ email, each individually valid in isolation:
+  `POST /import/preview` said 2 valid (no shared transaction at
+  preview time), but `POST /import/execute` failed with `'A contact
+with email "..." already exists in this organization.'` — the
+  second row's dedup check correctly saw the first row's just-inserted,
+  still-uncommitted row inside the shared `prisma.$transaction()`, and
+  the whole transaction rolled back. Confirmed zero rows created —
+  real proof of database-level atomicity, not just pre-validation.
+- Imported a Deal via CSV with a `defaultPipelineId`/`defaultStageId`
+  and a `Primary Contact Email` column → confirmed the created Deal has
+  the correct `name`/`value`, the correct `pipelineId`, and a real
+  resolved `primaryContactId` matching the Contact with that email.
+- Exported Contacts as CSV → real file, correct headers, correct
+  `Content-Disposition` filename, company relationships flattened.
+- Exported the same Contacts as JSON → valid array, real nested
+  `company` object (not flattened).
+- Verified tenant isolation live with a second registered Organization:
+  empty import history, empty field-mappings list, `404` on a
+  cross-org mapping delete, empty export result.
+- Verified the frontend end-to-end via Playwright: the full 5-step
+  wizard (upload → map columns via the real Select UI → preview → 1
+  valid/0 invalid → execute → "Imported 1"), the new Contact visible in
+  `/contacts`, the import visible in the History tab, the saved mapping
+  visible in the Field Mappings tab, and a real triggered file download
+  from the Export tab — screenshotted at every step. This same pass
+  caught and led to fixing the `Content-Disposition` CORS gap above.
+- `pnpm build` / `pnpm lint` / `pnpm exec tsc --noEmit` all pass clean,
+  repo-wide, for every app and package.
+
 ## Frontend pages
 
 All under `apps/web/app/`, all requiring a logged-in session except
@@ -3547,6 +3861,7 @@ All under `apps/web/app/`, all requiring a logged-in session except
 | `/email/messages/[id]`  | Email viewer + **Thread viewer**, combined — every message sharing a thread, oldest first, with Reply pre-filling the same `ComposeDialog` (Sprint 13).                                                                                               |
 | `/notifications`        | Search/filter (type, priority, read state) + paginate every notification, Mark read/Delete per row, Mark all read (Sprint 14).                                                                                                                        |
 | `/leads`                | Contacts with `status: LEAD` — search, source/score-range filters, sortable score-color-coded table, checkbox bulk convert (Sprint 15).                                                                                                               |
+| `/admin/import-export`  | Four hand-rolled tabs — Import (5-step wizard: upload → map → preview → confirm), Export (entity/format/filter panel with real file download), History (audit trail, expandable errors), Field Mappings (list/delete + raw-JSON create) (Sprint 16).  |
 
 `/contacts/[id]`, `/companies/[id]`, and (Sprint 5) `/deals/[id]` each
 embed a **Timeline section**
@@ -3811,7 +4126,8 @@ agentcrm/
 │   │   │                   chat/ (Sprint 11, extended Sprint 12),
 │   │   │                   email/ (+ accounts/, messages/[id] — Sprint 13),
 │   │   │                   notifications/ (Sprint 14),
-│   │   │                   leads/ (Sprint 15)
+│   │   │                   leads/ (Sprint 15),
+│   │   │                   admin/import-export/ (Sprint 16)
 │   │   ├── components/    app-shell.tsx, data-table.tsx, pagination-controls.tsx,
 │   │   │                    contacts/contact-form.tsx, companies/company-form.tsx,
 │   │   │                    activities/ (activity-card, activity-form, activity-icon,
@@ -3831,11 +4147,17 @@ agentcrm/
 │   │   │                      message-bubble, email-history-card — Sprint 13),
 │   │   │                    notifications/ (notification-bell.tsx — Sprint 14),
 │   │   │                    leads/ (lead-scoring-card.tsx, convert-lead-modal.tsx — Sprint 15),
+│   │   │                    import-export/ (import-wizard.tsx, export-panel.tsx,
+│   │   │                      import-history-table.tsx, field-mappings-panel.tsx —
+│   │   │                      Sprint 16),
 │   │   │                    ui/ (+ switch.tsx — Sprint 10; dialog.tsx — Sprint 13)
 │   │   └── lib/            api-client.ts, auth-context.tsx, format.ts (relative-time/
 │   │                         date-grouping/currency-formatting helpers),
 │   │                         strip-html.ts (Sprint 13 — see README §Security),
-│   │                         notification-link.ts (Sprint 14)
+│   │                         notification-link.ts (Sprint 14),
+│   │                         import-field-catalog.ts, extract-file-columns.ts
+│   │                         (Sprint 16 — UI-population helpers only, never a
+│   │                         validation source; see README)
 │   └── api/             NestJS backend
 │       └── src/
 │           ├── auth/          Register/login/refresh/logout/me, guards, JWT strategy
@@ -3964,6 +4286,20 @@ agentcrm/
 │           │                            (scoreLeadWithRules), interfaces/
 │           │                            (LeadScoringResult), dto/, LeadsController
 │           │                            (5 routes, incl. GET /ai/leads/:id/score)
+│           ├── import-export/            CSV/JSON Import/Export — Sprint 16.
+│           │                            import.service.ts (parse/map/normalize/validate/
+│           │                            previewImport/executeImport — one shared
+│           │                            prisma.$transaction() per execute),
+│           │                            export.service.ts (paginated fetchAll + in-memory
+│           │                            date-range filter + CSV-flatten/JSON-nest),
+│           │                            validators/ (Contact/Company/DealImportValidator —
+│           │                            each wraps validateAgainstDto against the real
+│           │                            CreateXDto), utils/ (csv-parser, json-parser,
+│           │                            import-executor — mapFields/normalizeRow,
+│           │                            validate-against-dto), repositories/
+│           │                            (DataImportRepository, FieldMappingRepository),
+│           │                            dto/, ImportExportController (7 routes, no
+│           │                            permission decorator — see README)
 │           ├── prisma/            PrismaService/PrismaModule
 │           ├── health/             GET /health (public)
 │           └── config/              Environment validation (incl. AI_*/OLLAMA_BASE_URL,
@@ -3985,6 +4321,9 @@ agentcrm/
 │   │                       MarkAllReadResult (Sprint 14),
 │   │                       Lead/LeadsQueryParams/ConvertLeadInput/
 │   │                       UpdateLeadScoreInput/AiLeadScoreResponse (Sprint 15),
+│   │                       DataImportRecord/FieldMappingRecord/ImportPreviewResult/
+│   │                       ImportExecuteResult/ExportRequestInput/ExportFilters
+│   │                       (Sprint 16),
 │   │                       pagination, etc.) — has a real build step; see note below
 │   └── ui/                Placeholder for a shared component library
 ├── prisma/
@@ -3998,10 +4337,13 @@ agentcrm/
 │   │                        Workflow, WorkflowAction,
 │   │                        Conversation, ConversationMessage,
 │   │                        EmailAccount, EmailMessage, EmailAttachment,
-│   │                        Notification (LEAD_CONVERTED value added Sprint 15)
+│   │                        Notification (LEAD_CONVERTED value added Sprint 15),
+│   │                        DataImport, FieldMapping (Sprint 16 — uuid PKs, not the
+│   │                        brief's suggested cuid(), see README §Architectural
+│   │                        decisions)
 │   ├── seed.ts               Seeds OWNER/ADMIN/MEMBER roles + permissions (org-management
 │   │                            + ten CRM resource keys granted to every role — Sprint 12;
-│   │                            no new permission for Sprint 13, 14, or 15 — see README)
+│   │                            no new permission for Sprint 13, 14, 15, or 16 — see README)
 │   └── migrations/
 ├── docker/
 │   └── postgres/init/       Runs once against an empty Postgres data dir
@@ -4045,7 +4387,7 @@ Run from the repo root:
   files before every commit ([`.husky/pre-commit`](.husky/pre-commit)).
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
   install → lint → typecheck on every push and pull request against `main`.
-- No automated tests yet (explicitly out of scope through Sprint 15) — the
+- No automated tests yet (explicitly out of scope through Sprint 16) — the
   layered architecture (Controller → Service → Repository, everything
   injected) is structured so unit tests can mock each layer's
   dependencies when they're added.

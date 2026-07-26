@@ -204,6 +204,25 @@ export class CompaniesRepository {
     });
   }
 
+  /** Case-insensitive exact-name lookup — used only by
+   * `CompaniesService.findIdByName` (Sprint 16 import resolution). Not
+   * a uniqueness constraint like `findByDomain`: two Companies can
+   * legitimately share a display name, so this returns the first match
+   * rather than asserting there's exactly one. */
+  findByName(
+    organizationId: string,
+    name: string,
+    client: PrismaTransactionClient = this.prisma,
+  ): Promise<Company | null> {
+    return client.company.findFirst({
+      where: {
+        organizationId,
+        deletedAt: null,
+        name: { equals: name, mode: 'insensitive' },
+      },
+    });
+  }
+
   async findManyPaginated(
     organizationId: string,
     filters: CompanyFilters,

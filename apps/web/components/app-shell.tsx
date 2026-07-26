@@ -18,6 +18,7 @@ const NAV_LINKS = [
   { href: '/automation', label: 'Automation' },
   { href: '/chat', label: 'Chat' },
   { href: '/email', label: 'Email' },
+  { href: '/admin/import-export', label: 'Import/Export' },
   { href: '/settings', label: 'Settings' },
 ];
 

@@ -13,9 +13,19 @@ async function bootstrap() {
   // `credentials: true` is required for the browser to send/receive the
   // httpOnly refresh-token cookie cross-origin (frontend on :3000, API on
   // :4000 in dev) — see docs/AUTHENTICATION.md §18.
+  //
+  // `exposedHeaders: ['Content-Disposition']` — Sprint 16 (Import/
+  // Export): a browser hides every response header from JS on a
+  // cross-origin fetch except a small CORS-safelisted set, and
+  // `Content-Disposition` isn't in it by default. Without this,
+  // `apps/web/lib/api-client.ts`'s `downloadExport()` can still read
+  // the exported file's *body* (never blocked) but silently can't read
+  // the real filename `ExportService` set, falling back to a generic
+  // one — caught via a real Playwright download, not by inspection.
   app.enableCors({
     origin: config.get('WEB_ORIGIN', { infer: true }),
     credentials: true,
+    exposedHeaders: ['Content-Disposition'],
   });
 
   app.use(cookieParser());

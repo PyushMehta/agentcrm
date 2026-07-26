@@ -76,6 +76,8 @@ model Organization {
   emailAccounts     EmailAccount[]
   emailMessages     EmailMessage[]
   notifications     Notification[]
+  dataImports       DataImport[]
+  fieldMappings     FieldMapping[]
 
   @@map("organizations")
 }
@@ -115,6 +117,7 @@ model User {
   conversations         Conversation[]
   emailAccounts         EmailAccount[]
   notifications         Notification[]
+  dataImports           DataImport[]
 
   @@map("users")
 }
@@ -1572,4 +1575,99 @@ model Notification {
   @@index([organizationId, userId, type])
   @@index([organizationId, userId, priority])
   @@map("notifications")
+}
+
+// =============================================================================
+// Sprint 16 — CSV/JSON Import & Export
+//
+// Import is transactional (all rows or none — see README.md "Import /
+// Export §Architectural decisions") and reuses the exact same
+// CreateContactDto/CreateCompanyDto/CreateDealDto validation and the
+// exact same ContactsRepository/CompaniesRepository/DealsRepository
+// `create()` write path the REST API itself uses — nothing about
+// Contact/Company/Deal business rules is reimplemented here. Export is
+// read-only and streams straight from those same Repositories.
+// =============================================================================
+
+enum DataImportEntityType {
+  CONTACT
+  COMPANY
+  DEAL
+}
+
+// PENDING exists for schema forward-compatibility (see README's answer
+// to "can a user import 1 million records" — an async import path would
+// need it) but is never actually persisted by this sprint: every import
+// in this sprint is synchronous end-to-end, so a `DataImport` row is
+// only ever written once, already in its final state (SUCCESS or
+// FAILED) — there is no observable window where a row sits at PENDING.
+enum DataImportStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+// ---------------------------------------------------------------------------
+// DataImport — an append-only audit record of one executed import (never
+// one written for a dry-run/preview — see ImportService). Deliberately
+// no `deletedAt`: an audit trail that could be silently deleted
+// defeats its own purpose (same posture as Sprint 1's RefreshToken
+// "never delete, mark revoked" reasoning, just with nothing to revoke
+// here — the record simply never goes away). `fieldMapping` is stored
+// on every import (not just named, reusable ones — see FieldMapping
+// below) so "what mapping produced this exact import" is always
+// answerable from the audit row itself, independent of whether that
+// mapping was later saved, renamed, or deleted.
+// ---------------------------------------------------------------------------
+model DataImport {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+  userId         String @map("user_id")
+
+  entityType  DataImportEntityType @map("entity_type")
+  recordCount Int                  @map("record_count")
+  status      DataImportStatus
+
+  fieldMapping Json    @map("field_mapping")
+  mappingName  String? @map("mapping_name")
+
+  errorsSummary String? @map("errors_summary")
+  errorsDetail  Json?   @map("errors_detail")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  user         User         @relation(fields: [userId], references: [id])
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, status])
+  @@map("data_imports")
+}
+
+// ---------------------------------------------------------------------------
+// FieldMapping — a reusable, named CSV-column → CRM-field mapping (the
+// brief's "this saves forks time on repeated imports" — a fork
+// importing from the same source system every week names it once,
+// e.g. "HubSpot", and never re-maps columns by hand again). Scoped to
+// (Organization, name, entityType) uniquely — the same mapping name can
+// exist once per entity type, since a "HubSpot" Contact mapping and a
+// "HubSpot" Deal mapping are unrelated shapes.
+// ---------------------------------------------------------------------------
+model FieldMapping {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+
+  name       String
+  entityType DataImportEntityType @map("entity_type")
+  mapping    Json
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([organizationId, name, entityType])
+  @@index([organizationId, entityType])
+  @@map("field_mappings")
 }

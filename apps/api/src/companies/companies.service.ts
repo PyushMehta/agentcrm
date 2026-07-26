@@ -12,6 +12,7 @@ import {
   CompanySort,
 } from './companies.repository';
 import { CompanyTagsRepository } from './repositories/company-tags.repository';
+import type { PrismaTransactionClient } from '../prisma/prisma.service';
 import { CreateCompanyDto } from './dto/create-company.dto';
 import { UpdateCompanyDto } from './dto/update-company.dto';
 import { QueryCompaniesDto } from './dto/query-companies.dto';
@@ -53,50 +54,70 @@ export class CompaniesService {
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
+  /** Sprint 16: `options.client`/`options.emitEvents` exist purely so
+   * `ImportExecutorService` can run many `create()` calls inside one
+   * shared transaction, without firing one `COMPANY_CREATED` event per
+   * imported row — see the matching note on `ContactsService.create`. */
   async create(
     organizationId: string,
     createdById: string,
     dto: CreateCompanyDto,
+    options?: { client?: PrismaTransactionClient; emitEvents?: boolean },
   ): Promise<CompanyResponseDto> {
+    const client = options?.client;
+
     if (dto.domain) {
-      await this.assertDomainAvailable(organizationId, dto.domain);
+      await this.assertDomainAvailable(
+        organizationId,
+        dto.domain,
+        undefined,
+        client,
+      );
     }
 
     const tags = await this.companyTagsRepository.findOrCreateMany(
       organizationId,
       createdById,
       dto.tags ?? [],
+      client,
     );
 
-    const company = await this.companiesRepository.create({
-      organizationId,
-      createdById,
-      name: dto.name,
-      legalName: dto.legalName,
-      website: dto.website,
-      domain: dto.domain,
-      email: dto.email,
-      phone: dto.phone,
-      industry: dto.industry,
-      employeeCount: dto.employeeCount,
-      annualRevenue:
-        dto.annualRevenue === undefined ? undefined : BigInt(dto.annualRevenue),
-      description: dto.description,
-      linkedin: dto.linkedin,
-      twitter: dto.twitter,
-      addressLine1: dto.addressLine1,
-      addressLine2: dto.addressLine2,
-      city: dto.city,
-      state: dto.state,
-      country: dto.country,
-      postalCode: dto.postalCode,
-      timezone: dto.timezone,
-      notes: dto.notes,
-      tagIds: tags.map((tag) => tag.id),
-    });
+    const company = await this.companiesRepository.create(
+      {
+        organizationId,
+        createdById,
+        name: dto.name,
+        legalName: dto.legalName,
+        website: dto.website,
+        domain: dto.domain,
+        email: dto.email,
+        phone: dto.phone,
+        industry: dto.industry,
+        employeeCount: dto.employeeCount,
+        annualRevenue:
+          dto.annualRevenue === undefined
+            ? undefined
+            : BigInt(dto.annualRevenue),
+        description: dto.description,
+        linkedin: dto.linkedin,
+        twitter: dto.twitter,
+        addressLine1: dto.addressLine1,
+        addressLine2: dto.addressLine2,
+        city: dto.city,
+        state: dto.state,
+        country: dto.country,
+        postalCode: dto.postalCode,
+        timezone: dto.timezone,
+        notes: dto.notes,
+        tagIds: tags.map((tag) => tag.id),
+      },
+      client,
+    );
 
     const response = CompanyResponseDto.fromEntity(company);
-    await this.emitWorkflowEvent(organizationId, createdById, response);
+    if (options?.emitEvents !== false) {
+      await this.emitWorkflowEvent(organizationId, createdById, response);
+    }
     return response;
   }
 
@@ -259,15 +280,34 @@ export class CompaniesService {
     return company?.id ?? null;
   }
 
+  /** Used by ImportExecutorService (Sprint 16) to resolve a CSV/JSON
+   * import's free-text Company column ("Acme Inc") into a real
+   * `companyId` — a case-insensitive exact-name match, never fuzzy,
+   * so an import never silently links to the wrong Company. Returns
+   * `null` (not an error) when nothing matches — the caller decides
+   * whether that's a validation failure or an acceptable "no company." */
+  async findIdByName(
+    organizationId: string,
+    name: string,
+  ): Promise<string | null> {
+    const company = await this.companiesRepository.findByName(
+      organizationId,
+      name,
+    );
+    return company?.id ?? null;
+  }
+
   private async assertDomainAvailable(
     organizationId: string,
     domain: string,
     excludeCompanyId?: string,
+    client?: PrismaTransactionClient,
   ): Promise<void> {
     const existing = await this.companiesRepository.findByDomain(
       organizationId,
       domain,
       excludeCompanyId,
+      client,
     );
     if (existing) {
       throw new ConflictException(
