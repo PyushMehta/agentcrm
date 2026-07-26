@@ -7,6 +7,7 @@ import type {
   AgentToolDefinition,
   AiEmailDraftResponse,
   AiHealthResponse,
+  AiLeadScoreResponse,
   AiRagAnswerResponse,
   AiRagSource,
   AiRecommendationResponse,
@@ -27,6 +28,8 @@ import type {
   CreatePipelineInput,
   CreateStageInput,
   CreateWorkflowInput,
+  ConvertLeadInput,
+  ConvertLeadResult,
   Deal,
   DealsQueryParams,
   Document,
@@ -37,6 +40,8 @@ import type {
   EmailAccount,
   EmailMessage,
   EmailMessagesQueryParams,
+  Lead,
+  LeadsQueryParams,
   MarkAllReadResult,
   MoveDealInput,
   Notification,
@@ -58,6 +63,7 @@ import type {
   UpdateCompanyInput,
   UpdateContactInput,
   UpdateDealInput,
+  UpdateLeadScoreInput,
   UpdatePipelineInput,
   UpdateStageInput,
   UpdateWorkflowInput,
@@ -1164,4 +1170,65 @@ export function deleteNotification(
   id: string,
 ): Promise<void> {
   return apiFetch(`/notifications/${id}`, { method: 'DELETE', accessToken });
+}
+
+// --- Leads (Sprint 15) -------------------------------------------------
+
+function buildLeadsQueryString(params: LeadsQueryParams): string {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.limit) search.set('limit', String(params.limit));
+  if (params.search) search.set('search', params.search);
+  if (params.status) search.set('status', params.status);
+  if (params.source) search.set('source', params.source);
+  if (params.scoreMin !== undefined)
+    search.set('scoreMin', String(params.scoreMin));
+  if (params.scoreMax !== undefined)
+    search.set('scoreMax', String(params.scoreMax));
+  if (params.sortBy) search.set('sortBy', params.sortBy);
+  if (params.sortOrder) search.set('sortOrder', params.sortOrder);
+  const qs = search.toString();
+  return qs ? `?${qs}` : '';
+}
+
+export function listLeads(
+  accessToken: string,
+  params: LeadsQueryParams,
+): Promise<PaginatedResult<Lead>> {
+  return apiFetch(`/leads${buildLeadsQueryString(params)}`, { accessToken });
+}
+
+export function getLead(accessToken: string, id: string): Promise<Lead> {
+  return apiFetch(`/leads/${id}`, { accessToken });
+}
+
+export function updateLeadScore(
+  accessToken: string,
+  id: string,
+  input: UpdateLeadScoreInput,
+): Promise<Lead> {
+  return apiFetch(`/leads/${id}/score`, {
+    method: 'PATCH',
+    body: input,
+    accessToken,
+  });
+}
+
+export function convertLead(
+  accessToken: string,
+  id: string,
+  input: ConvertLeadInput,
+): Promise<ConvertLeadResult> {
+  return apiFetch(`/leads/${id}/convert`, {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function getAiLeadScore(
+  accessToken: string,
+  id: string,
+): Promise<AiLeadScoreResponse> {
+  return apiFetch(`/ai/leads/${id}/score`, { accessToken });
 }

@@ -60,6 +60,12 @@ export interface Contact {
   timezone: string | null;
   tags: string[];
   createdBy: { id: string; name: string };
+  // Lead Management (Sprint 15) — real columns on every Contact, not
+  // just ones currently `status: LEAD` (a converted lead keeps its
+  // historical score/conversion timestamp) — see leads.ts's `Lead`
+  // interface for the narrower, lead-focused view of the same data.
+  leadScore: number | null;
+  convertedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }

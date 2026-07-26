@@ -15,6 +15,7 @@ import { ragAnswerPromptTemplate } from './rag-answer.template';
 import { chatAnswerPromptTemplate } from './chat-answer.template';
 import { toolDecisionPromptTemplate } from './tool-decision.template';
 import { toolResponsePromptTemplate } from './tool-response.template';
+import { leadScoringPromptTemplate } from './lead-scoring.template';
 
 /**
  * Every built-in prompt template, registered into PromptRegistryService
@@ -45,4 +46,5 @@ export const ALL_PROMPT_TEMPLATES: PromptTemplate[] = [
   chatAnswerPromptTemplate,
   toolDecisionPromptTemplate,
   toolResponsePromptTemplate,
+  leadScoringPromptTemplate,
 ];

@@ -144,3 +144,25 @@ export interface AiRagAnswerUnavailable {
 }
 
 export type AiRagAnswerResponse = AiRagAnswerSuccess | AiRagAnswerUnavailable;
+
+/**
+ * Structured AI Lead Score contract — Sprint 15 (Lead Management),
+ * `GET /ai/leads/:id/score`. Same discriminated-union pattern as every
+ * other AI feature in this app. Deliberately does NOT persist to
+ * `Contact.leadScore` — this is a preview the caller must explicitly
+ * accept via `PATCH /leads/:id/score` (see README.md "Lead Management").
+ */
+export interface AiLeadScoreSuccess {
+  status: 'ok';
+  score: number;
+  reason: string;
+  generatedAt: string;
+  model: string;
+}
+
+export interface AiLeadScoreUnavailable {
+  status: 'unavailable';
+  message: string;
+}
+
+export type AiLeadScoreResponse = AiLeadScoreSuccess | AiLeadScoreUnavailable;

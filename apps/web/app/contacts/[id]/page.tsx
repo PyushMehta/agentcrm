@@ -23,6 +23,8 @@ import { AiSummaryCard } from '@/components/ai/ai-summary-card';
 import { AiAssistantCard } from '@/components/ai/ai-assistant-card';
 import { EmailDraftContent } from '@/components/ai/email-draft-content';
 import { EmailHistoryCard } from '@/components/email/email-history-card';
+import { LeadScoringCard } from '@/components/leads/lead-scoring-card';
+import { ConvertLeadModal } from '@/components/leads/convert-lead-modal';
 import { Mail } from 'lucide-react';
 
 export default function ViewContactPage({
@@ -35,6 +37,7 @@ export default function ViewContactPage({
   const router = useRouter();
   const [contact, setContact] = useState<Contact | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isConvertOpen, setIsConvertOpen] = useState(false);
 
   useEffect(() => {
     if (!session) return;
@@ -46,6 +49,11 @@ export default function ViewContactPage({
         ),
       );
   }, [session, id]);
+
+  function refetchContact() {
+    if (!session) return;
+    void getContact(session.accessToken, id).then(setContact);
+  }
 
   async function handleDelete() {
     if (!session || !confirm('Delete this contact?')) return;
@@ -88,6 +96,11 @@ export default function ViewContactPage({
                 </div>
               </div>
               <div className="flex shrink-0 gap-2">
+                {contact.status === 'LEAD' && (
+                  <Button onClick={() => setIsConvertOpen(true)}>
+                    Convert to Active
+                  </Button>
+                )}
                 <Link href={`/activities/new?contactId=${contact.id}`}>
                   <Button variant="outline">Log activity</Button>
                 </Link>
@@ -137,6 +150,15 @@ export default function ViewContactPage({
               )}
             </Card>
 
+            {session && contact.status === 'LEAD' && (
+              <LeadScoringCard
+                accessToken={session.accessToken}
+                contactId={id}
+                currentScore={contact.leadScore}
+                onScoreSaved={refetchContact}
+              />
+            )}
+
             {session && (
               <AiSummaryCard
                 accessToken={session.accessToken}
@@ -174,6 +196,16 @@ export default function ViewContactPage({
                   })
                 }
                 logActivityHref={`/activities/new?contactId=${id}`}
+              />
+            )}
+
+            {session && contact.status === 'LEAD' && (
+              <ConvertLeadModal
+                open={isConvertOpen}
+                onOpenChange={setIsConvertOpen}
+                accessToken={session.accessToken}
+                lead={contact}
+                onConverted={refetchContact}
               />
             )}
           </>

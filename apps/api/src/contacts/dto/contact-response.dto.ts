@@ -34,6 +34,8 @@ export class ContactResponseDto implements ContactShape {
   timezone!: string | null;
   tags!: string[];
   createdBy!: { id: string; name: string };
+  leadScore!: number | null;
+  convertedAt!: string | null;
   createdAt!: string;
   updatedAt!: string;
 
@@ -62,6 +64,8 @@ export class ContactResponseDto implements ContactShape {
     dto.timezone = contact.timezone;
     dto.tags = contact.tags.map((contactTag) => contactTag.tag.name);
     dto.createdBy = { id: contact.createdBy.id, name: contact.createdBy.name };
+    dto.leadScore = contact.leadScore;
+    dto.convertedAt = contact.convertedAt?.toISOString() ?? null;
     dto.createdAt = contact.createdAt.toISOString();
     dto.updatedAt = contact.updatedAt.toISOString();
     return dto;

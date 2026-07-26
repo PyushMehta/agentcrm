@@ -57,6 +57,7 @@ const TYPE_LABELS: Record<(typeof NOTIFICATION_TYPES)[number], string> = {
   EMAIL_RECEIVED: 'Email received',
   EMAIL_SENT: 'Email sent',
   EMAIL_SYNC_FAILED: 'Email sync failed',
+  LEAD_CONVERTED: 'Lead converted',
 };
 
 /**

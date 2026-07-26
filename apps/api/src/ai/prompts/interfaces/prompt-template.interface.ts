@@ -1,5 +1,5 @@
 export type PromptCategory =
-  'summary' | 'coaching' | 'recommendation' | 'chat' | 'tool';
+  'summary' | 'coaching' | 'recommendation' | 'chat' | 'tool' | 'scoring';
 
 /**
  * A reusable prompt, registered once in the Prompt Registry and rendered

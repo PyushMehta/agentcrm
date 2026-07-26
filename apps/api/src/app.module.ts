@@ -20,6 +20,7 @@ import { ChatModule } from './chat/chat.module';
 import { AgentModule } from './agent/agent.module';
 import { EmailModule } from './email/email.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { LeadsModule } from './leads/leads.module';
 import { HealthModule } from './health/health.module';
 
 @Module({
@@ -55,6 +56,7 @@ import { HealthModule } from './health/health.module';
     AgentModule,
     EmailModule,
     NotificationsModule,
+    LeadsModule,
     HealthModule,
   ],
 })

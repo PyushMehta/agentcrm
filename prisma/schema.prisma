@@ -283,6 +283,18 @@ model Contact {
   linkedin  String?
   timezone  String?
 
+  // Lead Management (Sprint 15) — a "lead" is simply a Contact with
+  // status LEAD; no separate Leads table (see README.md "Lead
+  // Management §Architectural decisions"). Both nullable: `leadScore`
+  // is null until a score is generated AND persisted (see
+  // LeadsService.updateLeadScore — GET /ai/leads/:id/score never writes
+  // this itself), `convertedAt` is null until POST /leads/:id/convert
+  // runs. Neither is cleared when a Contact's status later changes
+  // again — they're a historical record of "was this ever a scored/
+  // converted lead," not a live-only flag.
+  leadScore   Int?      @map("lead_score")
+  convertedAt DateTime? @map("converted_at")
+
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
   deletedAt DateTime? @map("deleted_at")
@@ -312,6 +324,11 @@ model Contact {
   // Backs GET /companies/:id/contacts (see CompaniesController) — listing
   // every Contact for one Company, still Organization-scoped first.
   @@index([organizationId, companyId])
+  // Sprint 15 — GET /leads' default sort (highest score first) and the
+  // conversion-history view, both still Organization-and-status-scoped
+  // first, matching every other composite index on this table.
+  @@index([organizationId, status, leadScore(sort: Desc)])
+  @@index([organizationId, status, convertedAt(sort: Desc)])
   @@map("contacts")
 }
 
@@ -1466,12 +1483,13 @@ model EmailAttachment {
 // the triggering Service.
 // =============================================================================
 
-// One value per notification source named in the brief — 16 total. Kept
-// as its own enum (not reusing WorkflowEvent) because it's a different
-// vocabulary: WorkflowEvent is "what a Workflow can trigger on" (a
-// narrower, Workflow-condition-shaped list); NotificationType is "what a
-// User can be told happened," which spans modules WorkflowEvent knows
-// nothing about (AI, RAG, Chat, Agent, Email).
+// One value per notification source — 16 from Sprint 14's original
+// brief, plus LEAD_CONVERTED added Sprint 15 (Lead Management), 17
+// total. Kept as its own enum (not reusing WorkflowEvent) because it's
+// a different vocabulary: WorkflowEvent is "what a Workflow can trigger
+// on" (a narrower, Workflow-condition-shaped list); NotificationType is
+// "what a User can be told happened," which spans modules WorkflowEvent
+// knows nothing about (AI, RAG, Chat, Agent, Email, Leads).
 enum NotificationType {
   DEAL_CREATED
   DEAL_MOVED
@@ -1489,6 +1507,8 @@ enum NotificationType {
   EMAIL_RECEIVED
   EMAIL_SENT
   EMAIL_SYNC_FAILED
+  // Sprint 15 — Lead Management.
+  LEAD_CONVERTED
 }
 
 // Reuses DealPriority's exact vocabulary (LOW/MEDIUM/HIGH/URGENT) rather

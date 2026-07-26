@@ -2,29 +2,32 @@
 
 An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 
-> **Status:** Sprint 14 — Notifications & Activity Feed. Multi-tenant
-> auth (Sprint 1), Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3),
-> Activities & Timeline (Sprint 4), a full sales pipeline with Kanban
-> board (Sprint 5), the AI provider/prompt/tool architecture (Sprint 6),
+> **Status:** Sprint 15 — Lead Management. Multi-tenant auth (Sprint 1),
+> Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3), Activities &
+> Timeline (Sprint 4), a full sales pipeline with Kanban board
+> (Sprint 5), the AI provider/prompt/tool architecture (Sprint 6),
 > structured AI Summaries (Sprint 7), AI-assisted sales recommendations
 > (Sprint 8), a real, persistent RAG knowledge base (Sprint 9),
 > automation Workflows (Sprint 10), a multi-turn AI Chat Assistant
 > (Sprint 11), an AI Agent that can call **one** registered CRM tool per
 > message (Sprint 12), a real SMTP+IMAP mailbox integration (Sprint 13),
-> and now an in-app notification system that reacts to 16 distinct
-> events across **every** module in this codebase — Deal/Company/Contact
-> lifecycle, Workflow runs, AI Summaries/Sales insights, RAG uploads,
-> Chat conversations, Agent tool calls, and Email send/receive/sync —
-> built entirely on the same `EventEmitter2` bus Sprint 10's Workflows
-> already established, so 6 of the 16 sources needed **zero** changes to
-> the Services that trigger them. In-app only: no email/push/SMS, no
-> WebSocket, no polling background worker — a Notification is created
-> synchronously, inside the same request that produced the event it
-> describes. **Still no agent memory, multi-tool planning, background
-> jobs, WebSockets, real streaming, or AI-generated email replies** —
-> see [Notifications](#notifications) below and [`docs/`](docs/) for
-> product and architecture documentation, starting with
-> [`docs/01_PRD.md`](docs/01_PRD.md).
+> an in-app notification system reacting to 16 events across every
+> module (Sprint 14), and now lead scoring, conversion tracking, and
+> source attribution — with **no new Leads table**: a "lead" is simply
+> a `Contact` with `status: LEAD`, plus two new nullable columns
+> (`leadScore`, `convertedAt`). Scoring is AI-optional — `GET
+/ai/leads/:id/score` routes through the same `AiService` →
+> `ModelRouter` → `Provider` chain every other AI feature uses and
+> degrades to `status: 'unavailable'` on any failure — with an
+> always-available, no-external-dependency rule-based algorithm as the
+> real fallback. Converting a lead emits `LEAD_CONVERTED` over the same
+> `EventEmitter2` bus Sprint 14's Notifications already listens on — the
+> 17th notification source, and the first added after Sprint 14 shipped,
+> proving that extension point actually works. **Still no agent memory,
+> multi-tool planning, background jobs, WebSockets, real streaming, or
+> AI-generated email replies** — see [Lead Management](#lead-management)
+> below and [`docs/`](docs/) for product and architecture documentation,
+> starting with [`docs/01_PRD.md`](docs/01_PRD.md).
 
 ## Stack
 
@@ -3232,6 +3235,278 @@ not mocked, and confirmed to produce the correct `Notification` row:
 - `pnpm build` / `pnpm lint` / `pnpm exec tsc --noEmit` all pass clean,
   repo-wide, for every app and package.
 
+## Lead Management
+
+Sprint 15. Lead scoring (AI-optional, gracefully degrading), conversion
+tracking, and source attribution — layered entirely on top of the
+`Contact` entity every prior sprint already built, not a new domain
+object.
+
+### Scope boundary
+
+**No new Leads table.** A "lead" is a `Contact` with `status: LEAD` —
+two new nullable columns (`leadScore`, `convertedAt`) are the entire
+schema footprint. **No new permissions** — `contact:read`/
+`contact:write` exist as seeded keys, but (matching every other domain
+controller in this codebase — see Architectural decisions below) no
+REST controller here enforces a permission decorator either. **AI is
+optional** — every score comes from either a real model call or a
+deterministic, always-available rule-based algorithm; neither path can
+block Contact CRUD or list operations.
+
+### Architecture
+
+```
+GET /leads, GET /leads/:id, PATCH /leads/:id/score,
+POST /leads/:id/convert
+        │
+        ▼
+LeadsController ──► LeadsService ──► LeadsRepository ──► contacts table
+                        │                                  (status: LEAD)
+                        ├──► DealsService.update()  (primaryContactId, on convert)
+                        ├──► scoreLeadWithRules()   (formatting/, pure function)
+                        └──► eventEmitter.emitAsync('LEAD_CONVERTED', …)
+                                       │
+                                       ▼
+                        NotificationDeliveryService (Sprint 14 — unmodified,
+                                       just one more @OnEvent line)
+
+GET /ai/leads/:id/score
+        │
+        ▼
+LeadsService.getAiScore() ──► AiService.generateLeadScore()
+                                       │
+                                       ▼
+                        PromptRegistry → PromptBuilder → ModelRouter → Provider
+                        (the exact same chain generateSummary/generateRecommendation use)
+```
+
+### Lead scoring flow
+
+Two independent paths, never silently substituted for each other:
+
+1. **AI path — `GET /ai/leads/:id/score`.** `LeadsService.getAiScore`
+   gathers real context (the Contact, its Company name, recent
+   Activity count via `ActivitiesService.getContactTimeline`) and calls
+   `AiService.generateLeadScore`, which — like every other `generate*`
+   method on `AiService` — routes through the shared
+   `generateStructured` helper: PromptRegistry → PromptBuilder →
+   ModelRouter → Provider → `parseAiLeadScoreContent` (validates and
+   clamps the model's `{score, reason}` JSON). On any failure
+   (unconfigured provider, timeout, malformed output) this returns
+   `{status: 'unavailable', message: 'Lead scoring unavailable.'}` —
+   never a fallback substitution, never a 500 — the identical contract
+   `AiSummaryController`/`AiSalesController` already established.
+   **Never persists** — the caller must `PATCH /leads/:id/score` to
+   keep a score it likes.
+2. **Rule-based path — `scoreLeadWithRules`.** A pure, in-process
+   function with zero external dependencies (see
+   `leads/formatting/lead-score-formatter.util.ts`) that can never
+   fail: is a lead (+20), referral source (+30), created within 7 days
+   (+20), has both email and phone (+15), tagged VIP (+15) — 100 max.
+   Runs automatically, exactly once, inside `POST /leads/:id/convert`
+   — **only** when a lead reaches conversion with no score at all
+   (never AI-scored, never manually set); an existing score is never
+   overwritten. See Architectural decisions for why this, not
+   `GET /ai/leads/:id/score`, is where the rule-based algorithm
+   actually executes by default.
+
+`PATCH /leads/:id/score` is the one and only place a score is ever
+persisted outside that automatic conversion-time backfill — whether
+the number in the request body came from the AI endpoint's preview or
+was typed in by a human.
+
+### API summary
+
+| Method | Route                 | Notes                                                                                                                                                                                                                             |
+| ------ | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/leads`              | Paginated, `search`/`status`/`source`/`scoreMin`/`scoreMax` filters, sortable by `leadScore` (default, descending)/`createdAt`/`name`. Defaults to `status: LEAD`.                                                                |
+| GET    | `/leads/:id`          | 404 if not found, wrong Organization, **or** `status` isn't `LEAD`.                                                                                                                                                               |
+| PATCH  | `/leads/:id/score`    | Body `{score: 0-100}`. Manual set — never re-triggers AI.                                                                                                                                                                         |
+| POST   | `/leads/:id/convert`  | Body `{dealId?: string}`. `LEAD` → `ACTIVE`, `convertedAt` set, optional Deal link via `DealsService.update` (never a second write path for Deal data), `LEAD_CONVERTED` emitted, one-time rule-based score backfill if unscored. |
+| GET    | `/ai/leads/:id/score` | AI attempt only — see Lead scoring flow. Rate-limited (20/min), same posture as `GET /ai/summaries/*`.                                                                                                                            |
+
+### Frontend overview
+
+- **`/leads`** (`app/leads/page.tsx`) — search, source filter,
+  score-range filter, sortable columns (score-color-coded: red <34,
+  amber <67, green ≥67), checkbox column + bulk "Convert selected"
+  (loops `POST /leads/:id/convert` once per selection — no bulk
+  endpoint exists, see API summary), row click → `/contacts/:id`.
+- **`LeadScoringCard`** (`components/leads/lead-scoring-card.tsx`) —
+  embedded on `/contacts/:id` when `status === 'LEAD'`. Click-to-
+  generate (never fetch-on-mount, same "don't fire an unrequested AI
+  call" posture as Sprint 8's `AiAssistantCard`), a manual score input,
+  and Save — the one write path for `Contact.leadScore` from the UI.
+- **`ConvertLeadModal`** (`components/leads/convert-lead-modal.tsx`) —
+  built on Sprint 13's hand-rolled `Dialog`. Shows the lead's name,
+  email, Company, and current score; an optional searchable Deal
+  picker (the Organization's open Deals, fetched once on open); Confirm
+  calls `POST /leads/:id/convert`.
+- Contact detail page (`app/contacts/[id]/page.tsx`): a "Convert to
+  Active" button and both components above appear only when
+  `contact.status === 'LEAD'`.
+
+### Architectural decisions
+
+- **No new Leads table** — the brief's own hard constraint, and a
+  natural fit: every field a lead needs (name, email, source, tags,
+  Company) already exists on `Contact`; only `leadScore`/`convertedAt`
+  were new.
+- **A second Repository over the same `contacts` table
+  (`LeadsRepository`), not a reuse of `ContactsRepository`** — a
+  deliberate, bounded exception to "one Repository per table"
+  (`ContactsModule` exports only `ContactsService`, never
+  `ContactsRepository`, specifically to preserve that rule across
+  module boundaries — see its own class comment). Lead list/filter/sort
+  concerns (score-range filtering, score-descending default sort) are
+  genuinely different from `ContactsRepository`'s general-purpose query
+  surface and would otherwise leak lead-only fields into
+  `ContactFilters`/`ContactSort` for every caller that has nothing to
+  do with lead scoring. Mutations stay narrow (`leadScore` alone,
+  `status`+`convertedAt` alone) — never a full Contact update; tags,
+  Company, notes, etc. still only ever go through `ContactsService`.
+- **`GET /ai/leads/:id/score` never falls back to rule-based
+  internally** — the brief's own checklist asks for both "returns
+  `unavailable`" and "rule-based fallback is calculated" as two
+  separate, observable behaviors, which can't both be true of one
+  endpoint call in the same instant. Resolved by keeping the AI
+  endpoint's contract identical to every other `GET /ai/*` route in
+  this codebase (`status: 'ok' | 'unavailable'`, zero silent
+  substitution) and giving the rule-based algorithm its own real,
+  independently-testable trigger instead: the automatic backfill inside
+  `POST /leads/:id/convert`. This was a genuine ambiguity in the
+  brief, not an oversight — documented here rather than silently
+  picked.
+- **Deal linking reuses `DealsService.update`, never a second write
+  path** — `POST /leads/:id/convert` calls the exact same method
+  `PATCH /deals/:id` already uses (tag handling, `DEAL_UPDATED`
+  emission, and existence/ownership checks all included for free).
+- **`LEAD_CONVERTED` proves Sprint 14's extension point** — added as
+  an 11th (now 17th counting the 6 reused CRM events) notification
+  source with zero changes to `NotificationDeliveryService`'s
+  structure, just one more `@OnEvent` line and one more `switch` case
+  in the formatter — exactly the "adding a new notification source is
+  additive" promise Sprint 14's README made.
+- **No new "Developer Mode" AI configuration surface** — none exists
+  yet anywhere in this codebase (Settings only has the Sprint 6 AI
+  Status page). Lead scoring's AI-optionality is delivered through the
+  same env-driven `AI_PROVIDER`/`AiConfigService.isProviderConfigured`
+  mechanism every other AI feature already uses, rather than inventing
+  a bespoke per-feature toggle that would be the first of its kind.
+
+### Performance considerations
+
+- **Two composite indexes**, both `(organizationId, status, …)`-first
+  matching every other index on `contacts`: `leadScore DESC` (the
+  default list sort) and `convertedAt DESC` (conversion history).
+- **No N+1** — `LeadsRepository`'s Prisma `include` (Company, Tags)
+  matches `ContactsRepository`'s exact shape; list and detail queries
+  fetch relations in the same round trip as the base row.
+- **Rule-based scoring is O(1) and has zero I/O** — no risk of a slow
+  or failing external call blocking a Contact write.
+- **Bulk convert is N sequential requests, not a bulk endpoint** — a
+  deliberate simplification (see API summary); acceptable at the
+  brief's "select a handful, convert" scale, called out here rather
+  than silently implied to be a single atomic operation.
+
+### Security considerations
+
+- **Organization scoping at the Repository layer** — every
+  `LeadsRepository` method requires `organizationId` and applies it in
+  the WHERE clause itself; verified live with a second registered
+  Organization (empty list, `404` — never `403` — on cross-org
+  fetch/convert).
+- **AI failures never expose internals** — `getAiScore` returns the
+  same generic `'Lead scoring unavailable.'` message regardless of the
+  underlying cause (unconfigured provider, timeout, malformed output);
+  the real reason is logged server-side only, matching every other AI
+  feature's `describeFailure` posture.
+- **No new permission surface to get wrong** — Lead routes inherit the
+  same "any authenticated Organization member" posture Contacts,
+  Companies, Activities, and Email already have; no new
+  `@RequirePermissions()` was added or needed.
+
+### Interview questions
+
+- **"How does the rule-based lead scoring algorithm work? What signals
+  does it weight?"** — Five additive, independently-explainable
+  signals (is a lead +20, referral source +30, created within 7 days
+  +20, email and phone both present +15, tagged VIP +15), capped at 100. See `scoreLeadWithRules`.
+- **"Why is `GET /ai/leads/:id/score` separate from `PATCH
+/leads/:id/score`?"** — A preview/persist split, identical in spirit
+  to Sprint 7's summaries: generation never has side effects; only an
+  explicit write persists anything. See Lead scoring flow.
+- **"How does AI graceful degradation work when the provider is down?
+  What does the user see?"** — `status: 'unavailable'` and a generic
+  message, exactly like every other AI feature in this app — never a
+  500, never a silent fallback inside that same call. See Architectural
+  decisions for why the rule-based path lives elsewhere instead.
+- **"What's the difference between a Lead and an Active Contact? Can a
+  Contact be both?"** — Only `status`. A Contact is a Lead while
+  `status === 'LEAD'`; conversion flips it to `ACTIVE`. Never both at
+  once, but `leadScore`/`convertedAt` persist afterward as history.
+- **"How do you ensure a user can't score or convert a lead from
+  another Organization?"** — `LeadsRepository.findLead` filters by
+  `organizationId` in the query itself; `LeadsService` 404s (never
+  403s) before any mutation runs. Verified live with a second
+  Organization.
+- **"What happens to a lead's score if it's converted to Active? Does
+  it persist?"** — Yes — `leadScore` is never cleared on conversion; a
+  converted Contact keeps its final score as a historical record.
+- **"How do you prevent duplicate lead scores if scoring becomes
+  asynchronous in Sprint 20?"** — Not applicable yet (everything here
+  is synchronous, per this sprint's own constraint), but the answer
+  the current design sets up: `PATCH /leads/:id/score` is the single
+  write path, so a future async scorer would still have to go through
+  it, not write `leadScore` directly.
+- **"What event is emitted when a lead is converted, and which modules
+  subscribe to it?"** — `LEAD_CONVERTED`, over the same `EventEmitter2`
+  bus Sprint 14 built; `NotificationDeliveryService` is the only
+  current subscriber.
+
+### Verification report
+
+Every checklist item verified against real data, not mocked:
+
+- Created a real Contact with `status: LEAD` → confirmed it in
+  `GET /leads` with `leadScore: null`.
+- Called `GET /ai/leads/:id/score` for real (a genuine Ollama call,
+  `qwen3:4b`) → `status: 'ok'` with a real score and reason; confirmed
+  `GET /leads/:id` still showed `leadScore: null` afterward (the AI
+  route never persists).
+- `PATCH /leads/:id/score` with `75` → persisted; confirmed via
+  `GET /leads/:id`.
+- `POST /leads/:id/convert` (no Deal) → `status: ACTIVE`,
+  `convertedAt` set, existing score (`75`) preserved untouched, and the
+  Contact correctly 404s from `GET /leads/:id` afterward (no longer
+  `status: LEAD`).
+- Confirmed `LEAD_CONVERTED` produced a real `Notification` row via
+  `GET /notifications?type=LEAD_CONVERTED`.
+- Created a second, never-scored lead and converted it immediately →
+  confirmed the automatic rule-based backfill fired for real
+  (`leadScore: 100`, matching the exact weighted sum for a
+  referral-sourced, recently-created, fully-contactable, VIP-tagged
+  lead).
+- Created a third lead, created a real Deal, and converted with
+  `dealId` set → confirmed the Deal's `primaryContactId` was updated to
+  the converted Contact via `GET /deals/:id`.
+- Verified tenant isolation live: registered a second Organization,
+  confirmed `GET /leads` returns empty for it, and confirmed both
+  `GET /leads/:id` and `POST /leads/:id/convert` against the first
+  Organization's lead return `404` (never leaks existence).
+- Verified the frontend end-to-end via Playwright: created a lead
+  through the UI, confirmed `LeadScoringCard` and the "Convert to
+  Active" button appear only for a `LEAD`-status Contact, confirmed the
+  new lead in `/leads`, saved a manual score and watched the badge
+  update, confirmed the score appears in the `/leads` list, opened
+  `ConvertLeadModal` and confirmed it showed the right name/score,
+  converted, confirmed the Contact page flipped to `ACTIVE`, and
+  confirmed the resulting `LEAD_CONVERTED` notification appeared on
+  `/notifications` — screenshotted at every step.
+- `pnpm build` / `pnpm lint` / `pnpm exec tsc --noEmit` all pass clean,
+  repo-wide, for every app and package.
+
 ## Frontend pages
 
 All under `apps/web/app/`, all requiring a logged-in session except
@@ -3271,6 +3546,7 @@ All under `apps/web/app/`, all requiring a logged-in session except
 | `/email/messages`       | The **Inbox** — search, account/direction filters, `DataTable` + pagination, a "Linked to" Contact/Company chip per row, Compose (Sprint 13).                                                                                                         |
 | `/email/messages/[id]`  | Email viewer + **Thread viewer**, combined — every message sharing a thread, oldest first, with Reply pre-filling the same `ComposeDialog` (Sprint 13).                                                                                               |
 | `/notifications`        | Search/filter (type, priority, read state) + paginate every notification, Mark read/Delete per row, Mark all read (Sprint 14).                                                                                                                        |
+| `/leads`                | Contacts with `status: LEAD` — search, source/score-range filters, sortable score-color-coded table, checkbox bulk convert (Sprint 15).                                                                                                               |
 
 `/contacts/[id]`, `/companies/[id]`, and (Sprint 5) `/deals/[id]` each
 embed a **Timeline section**
@@ -3498,6 +3774,22 @@ full-width query panel on `/knowledge-base`, just rendered with
   the same function from `lib/notification-link.ts`, so adding a new
   linkable entity type is a one-line change in one place.
 
+**Design choices worth calling out (Leads, Sprint 15):**
+
+- **`LeadScoringCard` is its own component, not a reuse of Sprint 8's
+  generic `AiAssistantCard`** — that component is read-only display;
+  this one also needs a manual score input and Save, a shape
+  `AiAssistantCard`'s render-prop has no room for. Its click-to-
+  generate button and loading/retry states still follow that same
+  established pattern.
+- **`ConvertLeadModal` reuses Sprint 13's hand-rolled `Dialog`** — the
+  second real use of that component (the first was `ComposeDialog`),
+  confirming it generalizes past the one feature it was built for.
+- **The Deal picker is a plain `Select` populated once on open, not a
+  live-typeahead combobox** — a deliberate simplification for this
+  sprint's scale (an Organization's open Deals, capped at 50); called
+  out here rather than silently passed off as full search.
+
 The access token is held in memory only (React context), never
 `localStorage` — see `apps/web/lib/auth-context.tsx`. Built with shadcn/ui
 components (Table, Select, Card, Badge) on Tailwind CSS — polished but
@@ -3518,7 +3810,8 @@ agentcrm/
 │   │   │                   automation/ (+ new, [id]/edit — Sprint 10),
 │   │   │                   chat/ (Sprint 11, extended Sprint 12),
 │   │   │                   email/ (+ accounts/, messages/[id] — Sprint 13),
-│   │   │                   notifications/ (Sprint 14)
+│   │   │                   notifications/ (Sprint 14),
+│   │   │                   leads/ (Sprint 15)
 │   │   ├── components/    app-shell.tsx, data-table.tsx, pagination-controls.tsx,
 │   │   │                    contacts/contact-form.tsx, companies/company-form.tsx,
 │   │   │                    activities/ (activity-card, activity-form, activity-icon,
@@ -3537,6 +3830,7 @@ agentcrm/
 │   │   │                    email/ (compose-dialog, account-card, connect-account-form,
 │   │   │                      message-bubble, email-history-card — Sprint 13),
 │   │   │                    notifications/ (notification-bell.tsx — Sprint 14),
+│   │   │                    leads/ (lead-scoring-card.tsx, convert-lead-modal.tsx — Sprint 15),
 │   │   │                    ui/ (+ switch.tsx — Sprint 10; dialog.tsx — Sprint 13)
 │   │   └── lib/            api-client.ts, auth-context.tsx, format.ts (relative-time/
 │   │                         date-grouping/currency-formatting helpers),
@@ -3549,7 +3843,9 @@ agentcrm/
 │           ├── organizations/    Organization, Membership, Role/Permission (seeded);
 │           │                       gained its first controller in Sprint 4
 │           │                       (GET /organizations/members)
-│           ├── contacts/          Contact CRUD, pagination/search/filter/sort, Tags
+│           ├── contacts/          Contact CRUD, pagination/search/filter/sort, Tags;
+│           │                       leadScore/convertedAt columns added Sprint 15
+│           │                       (read via ContactResponseDto, written only by leads/)
 │           ├── companies/          Company CRUD, pagination/search/filter/sort, CompanyTags
 │           ├── pipelines/           Pipeline + PipelineStage CRUD, StagesController,
 │           │                          Kanban board assembly
@@ -3563,20 +3859,22 @@ agentcrm/
 │           │                            real — talks to Ollama), model-router/, errors/
 │           │                            (AiProviderError), utils/ (text-clamp +
 │           │                            parseAiSummaryContent/parseAiRecommendationContent/
-│           │                            parseAiEmailContent), prompts/ (registry +
-│           │                            builder + 12 templates, 10 structured-JSON;
-│           │                            deal-context-template.ts — shared block reused
-│           │                            by 4 Sprint 8 templates; chat-answer/tool-decision/
-│           │                            tool-response — Sprints 11-12), tools/ (registry
-│           │                            + 9 declarative definitions — 8 from Sprint 6,
-│           │                            get_pipeline added Sprint 12 — executed for the
-│           │                            first time by apps/api/src/agent/, Sprint 12),
+│           │                            parseAiEmailContent/parseAiLeadScoreContent),
+│           │                            prompts/ (registry + builder + 13 templates, 11
+│           │                            structured-JSON; deal-context-template.ts —
+│           │                            shared block reused by 4 Sprint 8 templates;
+│           │                            chat-answer/tool-decision/tool-response —
+│           │                            Sprints 11-12; lead-scoring — Sprint 15),
+│           │                            tools/ (registry + 9 declarative definitions —
+│           │                            8 from Sprint 6, get_pipeline added Sprint 12 —
+│           │                            executed for the first time by
+│           │                            apps/api/src/agent/, Sprint 12),
 │           │                            interfaces/, dto/, GET /ai/health,
 │           │                            AiService.generateSummary/generateRecommendation/
 │           │                            generateEmailDraft/generateRagAnswer/
 │           │                            generateChatAnswer/generateToolDecision/
-│           │                            generateToolResponse (share one private
-│           │                            generateStructured<T> helper)
+│           │                            generateToolResponse/generateLeadScore (share
+│           │                            one private generateStructured<T> helper)
 │           ├── ai-summary/              AI Summaries — Sprint 7. ContactSummaryService/
 │           │                            CompanySummaryService/DealSummaryService/
 │           │                            PipelineSummaryService/ActivitySummaryService
@@ -3645,17 +3943,27 @@ agentcrm/
 │           │                            (EmailAccountsRepository, EmailMessagesRepository),
 │           │                            formatting/ (buildEmailSnippet), dto/,
 │           │                            EmailController (10 routes)
-│           ├── notifications/           Notifications — Sprint 14. No feature-module
-│           │                            imports at all — see README. notifications.service.ts
-│           │                            (list/unread/markRead/markAllRead/remove),
-│           │                            notification-delivery.service.ts (the 14
-│           │                            stacked @OnEvent listeners, 2 methods),
+│           ├── notifications/           Notifications — Sprint 14, extended Sprint 15.
+│           │                            No feature-module imports at all — see README.
+│           │                            notifications.service.ts (list/unread/markRead/
+│           │                            markAllRead/remove), notification-delivery.service.ts
+│           │                            (15 stacked @OnEvent listeners, 2 methods),
 │           │                            formatting/ (notification-formatter.util.ts —
 │           │                            the one place that knows event -> title/body/
 │           │                            priority), interfaces/ (NotificationEventPayload,
-│           │                            the 10-event-name vocabulary), repositories/
+│           │                            the 11-event-name vocabulary — LEAD_CONVERTED
+│           │                            added Sprint 15), repositories/
 │           │                            (NotificationsRepository), dto/,
 │           │                            NotificationsController (5 routes)
+│           ├── leads/                    Lead Management — Sprint 15. leads.service.ts
+│           │                            (getLeads/getLead/updateLeadScore/convertLead/
+│           │                            getAiScore), repositories/leads.repository.ts
+│           │                            (a second Repository over the `contacts` table —
+│           │                            see README's Architectural decisions),
+│           │                            formatting/lead-score-formatter.util.ts
+│           │                            (scoreLeadWithRules), interfaces/
+│           │                            (LeadScoringResult), dto/, LeadsController
+│           │                            (5 routes, incl. GET /ai/leads/:id/score)
 │           ├── prisma/            PrismaService/PrismaModule
 │           ├── health/             GET /health (public)
 │           └── config/              Environment validation (incl. AI_*/OLLAMA_BASE_URL,
@@ -3675,11 +3983,14 @@ agentcrm/
 │   │                       ConnectEmailAccountInput/SendEmailInput (Sprint 13),
 │   │                       Notification/NotificationType/NotificationPriority/
 │   │                       MarkAllReadResult (Sprint 14),
+│   │                       Lead/LeadsQueryParams/ConvertLeadInput/
+│   │                       UpdateLeadScoreInput/AiLeadScoreResponse (Sprint 15),
 │   │                       pagination, etc.) — has a real build step; see note below
 │   └── ui/                Placeholder for a shared component library
 ├── prisma/
 │   ├── schema.prisma       Organization, User, Membership, Role, Permission,
-│   │                        RolePermission, RefreshToken, Contact, Tag, ContactTag,
+│   │                        RolePermission, RefreshToken, Contact (leadScore/
+│   │                        convertedAt — Sprint 15), Tag, ContactTag,
 │   │                        Company, CompanyTag, CompanyTagAssignment, Activity,
 │   │                        ActivityAttachment, ActivityMention, Pipeline,
 │   │                        PipelineStage, Deal, DealTag, DealTagAssignment,
@@ -3687,10 +3998,10 @@ agentcrm/
 │   │                        Workflow, WorkflowAction,
 │   │                        Conversation, ConversationMessage,
 │   │                        EmailAccount, EmailMessage, EmailAttachment,
-│   │                        Notification
+│   │                        Notification (LEAD_CONVERTED value added Sprint 15)
 │   ├── seed.ts               Seeds OWNER/ADMIN/MEMBER roles + permissions (org-management
 │   │                            + ten CRM resource keys granted to every role — Sprint 12;
-│   │                            no new permission for Sprint 13 or 14 — see README)
+│   │                            no new permission for Sprint 13, 14, or 15 — see README)
 │   └── migrations/
 ├── docker/
 │   └── postgres/init/       Runs once against an empty Postgres data dir
@@ -3734,7 +4045,7 @@ Run from the repo root:
   files before every commit ([`.husky/pre-commit`](.husky/pre-commit)).
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
   install → lint → typecheck on every push and pull request against `main`.
-- No automated tests yet (explicitly out of scope through Sprint 14) — the
+- No automated tests yet (explicitly out of scope through Sprint 15) — the
   layered architecture (Controller → Service → Repository, everything
   injected) is structured so unit tests can mock each layer's
   dependencies when they're added.

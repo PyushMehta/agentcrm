@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotImplementedException } from '@nestjs/common';
 import type {
   AiEmailDraftResponse,
+  AiLeadScoreResponse,
   AiRecommendationResponse,
   AiSummaryResponse,
 } from '@agentcrm/types';
@@ -11,6 +12,7 @@ import { PromptBuilderService } from './prompts/prompt-builder.service';
 import { AiProviderError } from './errors/ai-provider.error';
 import { parseAiSummaryContent } from './utils/parse-ai-summary.util';
 import { parseAiRecommendationContent } from './utils/parse-ai-recommendation.util';
+import { parseAiLeadScoreContent } from './utils/parse-ai-lead-score.util';
 import { parseAiEmailContent } from './utils/parse-ai-email.util';
 import {
   parseAiRagAnswerContent,
@@ -288,6 +290,30 @@ export class AiService {
       'tool response',
       parseAiChatContent,
       'AI assistant unavailable.',
+    );
+  }
+
+  /**
+   * `{score, reason}` shape (Sprint 15 — Lead Management). Same contract
+   * as `generateRecommendation` — a single structured assessment, not a
+   * status digest — scoring a Contact's likelihood to convert. Never
+   * writes to `Contact.leadScore` itself; that's `LeadsService`'s job,
+   * only after the caller explicitly persists via `PATCH
+   * /leads/:id/score` (see README.md "Lead Management §Why
+   * GET /ai/leads/:id/score is separate from PATCH").
+   */
+  generateLeadScore(
+    templateId: string,
+    variables: Record<string, string>,
+    context: AiGenerationContext,
+  ): Promise<AiLeadScoreResponse> {
+    return this.generateStructured(
+      templateId,
+      variables,
+      context,
+      'lead score',
+      parseAiLeadScoreContent,
+      'Lead scoring unavailable.',
     );
   }
 

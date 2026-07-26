@@ -76,6 +76,7 @@ export class NotificationDeliveryService {
   @OnEvent('EMAIL_RECEIVED')
   @OnEvent('EMAIL_SENT')
   @OnEvent('EMAIL_SYNC_FAILED')
+  @OnEvent('LEAD_CONVERTED')
   async handleNotificationEvent(
     payload: NotificationEventPayload,
   ): Promise<void> {

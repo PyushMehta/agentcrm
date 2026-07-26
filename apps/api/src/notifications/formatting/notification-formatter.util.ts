@@ -248,5 +248,16 @@ export function formatNotificationEvent(
         entityType,
         entityId,
       };
+
+    case 'LEAD_CONVERTED':
+      return {
+        userId,
+        type: NotificationType.LEAD_CONVERTED,
+        priority: NotificationPriority.MEDIUM,
+        title: 'Lead converted',
+        body: `"${str('contactName')}" was converted to an active contact.`,
+        entityType,
+        entityId,
+      };
   }
 }

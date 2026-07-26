@@ -25,6 +25,7 @@ export const NOTIFICATION_TYPES = [
   'EMAIL_RECEIVED',
   'EMAIL_SENT',
   'EMAIL_SYNC_FAILED',
+  'LEAD_CONVERTED',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 

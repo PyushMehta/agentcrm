@@ -1,10 +1,11 @@
 /**
- * The 10 notification sources with no existing domain event to reuse —
+ * The 11 notification sources with no existing domain event to reuse —
  * everything Sprint 10's Workflows never needed to know about (AI, RAG,
- * Chat, Agent, Email). The other 6 sources (Deal created/moved/won/lost,
- * Company created, Contact created) reuse Workflows' own
- * `WorkflowEventPayload`/`DEAL_CREATED` etc. — see
- * `NotificationDeliveryService`'s two `@OnEvent` groups.
+ * Chat, Agent, Email, Leads — `LEAD_CONVERTED` added Sprint 15). The
+ * other 6 sources (Deal created/moved/won/lost, Company created,
+ * Contact created) reuse Workflows' own `WorkflowEventPayload`/
+ * `DEAL_CREATED` etc. — see `NotificationDeliveryService`'s two
+ * `@OnEvent` groups.
  *
  * Deliberately NOT added to the `WorkflowEvent` Prisma enum: that enum
  * is "what a Workflow can be configured to trigger on," a narrower,
@@ -23,6 +24,7 @@ export const NOTIFICATION_ONLY_EVENTS = [
   'EMAIL_RECEIVED',
   'EMAIL_SENT',
   'EMAIL_SYNC_FAILED',
+  'LEAD_CONVERTED',
 ] as const;
 
 export type NotificationOnlyEvent = (typeof NOTIFICATION_ONLY_EVENTS)[number];
