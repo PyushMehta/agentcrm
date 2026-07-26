@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import { COMPANY_INDUSTRIES, type CreateCompanyInput } from '@agentcrm/types';
+import { cleanCustomFields } from '@/lib/clean-custom-fields';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -14,6 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { DynamicCustomFields } from '@/components/custom-fields/dynamic-custom-fields';
 
 export interface CompanyFormValues {
   name: string;
@@ -37,6 +39,7 @@ export interface CompanyFormValues {
   timezone: string;
   notes: string;
   tags: string;
+  customFields: Record<string, unknown>;
 }
 
 const EMPTY_VALUES: CompanyFormValues = {
@@ -61,6 +64,7 @@ const EMPTY_VALUES: CompanyFormValues = {
   timezone: '',
   notes: '',
   tags: '',
+  customFields: {},
 };
 
 function toCreateInput(values: CompanyFormValues): CreateCompanyInput {
@@ -95,14 +99,17 @@ function toCreateInput(values: CompanyFormValues): CreateCompanyInput {
       .split(',')
       .map((tag) => tag.trim())
       .filter(Boolean),
+    customFields: cleanCustomFields(values.customFields),
   };
 }
 
 export function CompanyForm({
+  accessToken,
   initialValues,
   onSubmit,
   submitLabel,
 }: {
+  accessToken: string;
   initialValues?: Partial<CompanyFormValues>;
   onSubmit: (input: CreateCompanyInput) => Promise<void>;
   submitLabel: string;
@@ -337,6 +344,13 @@ export function CompanyForm({
           </Field>
         </CardContent>
       </Card>
+
+      <DynamicCustomFields
+        accessToken={accessToken}
+        entityType="COMPANY"
+        value={values.customFields}
+        onChange={(customFields) => set('customFields', customFields)}
+      />
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 

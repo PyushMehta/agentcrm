@@ -40,6 +40,7 @@ export interface CreateDealData {
   wonAt?: Date;
   lostAt?: Date;
   metadata?: Prisma.InputJsonValue;
+  customFields?: Prisma.InputJsonValue;
   tagIds: string[];
 }
 
@@ -55,6 +56,7 @@ export interface UpdateDealData {
   expectedCloseDate?: Date | null;
   priority?: DealPriority;
   metadata?: Prisma.InputJsonValue;
+  customFields?: Prisma.InputJsonValue;
   /** Undefined = leave tags untouched; an array (possibly empty) fully
    * replaces the deal's tag set. Same contract as every prior sprint's
    * tagIds. */
@@ -170,6 +172,7 @@ export class DealsRepository {
         wonAt: data.wonAt,
         lostAt: data.lostAt,
         metadata: data.metadata,
+        customFields: data.customFields,
         tags: { create: data.tagIds.map((tagId) => ({ tagId })) },
       },
       include: DEAL_INCLUDE,

@@ -44,6 +44,7 @@ export class CompanyResponseDto implements CompanyShape {
   tags!: string[];
   contactCount!: number;
   createdBy!: { id: string; name: string };
+  customFields!: Record<string, unknown> | null;
   createdAt!: string;
   updatedAt!: string;
 
@@ -74,6 +75,8 @@ export class CompanyResponseDto implements CompanyShape {
     dto.tags = company.tags.map((assignment) => assignment.tag.name);
     dto.contactCount = company._count.contacts;
     dto.createdBy = { id: company.createdBy.id, name: company.createdBy.name };
+    dto.customFields =
+      (company.customFields as Record<string, unknown> | null) ?? null;
     dto.createdAt = company.createdAt.toISOString();
     dto.updatedAt = company.updatedAt.toISOString();
     return dto;

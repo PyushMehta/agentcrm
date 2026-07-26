@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ContactsModule } from '../contacts/contacts.module';
 import { CompaniesModule } from '../companies/companies.module';
 import { DealsModule } from '../deals/deals.module';
+import { CustomFieldsModule } from '../custom-fields/custom-fields.module';
 import { ImportExportController } from './import-export.controller';
 import { ImportService } from './import.service';
 import { ExportService } from './export.service';
@@ -17,10 +18,14 @@ import { FieldMappingRepository } from './repositories/field-mapping.repository'
  * `ImportService`/`ExportService`), same shape as `AiSummaryModule`'s
  * imports. Nothing depends back on this module. `PrismaModule` is
  * global (see PrismaModule's own `@Global()`), so `PrismaService` is
- * injectable here without an explicit import.
+ * injectable here without an explicit import. `CustomFieldsModule`
+ * (Sprint 17 integration) is the same one-directional shape — this
+ * module uses its exported `CustomFieldValidator` for both `ImportService`
+ * (validate custom field cells before reporting a row "valid") and
+ * `ExportService` (one dynamic CSV column per definition).
  */
 @Module({
-  imports: [ContactsModule, CompaniesModule, DealsModule],
+  imports: [ContactsModule, CompaniesModule, DealsModule, CustomFieldsModule],
   controllers: [ImportExportController],
   providers: [
     ImportService,

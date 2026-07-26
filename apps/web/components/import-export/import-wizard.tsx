@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import type {
+  CustomField,
   DataImportEntityType,
   FieldMappingDict,
   FieldMappingRecord,
@@ -13,6 +14,7 @@ import {
   previewImport,
   executeImport,
   listFieldMappings,
+  listActiveCustomFields,
   listPipelines,
   getPipeline,
   ApiError,
@@ -61,6 +63,7 @@ export function ImportWizard({ accessToken }: { accessToken: string }) {
   const [columns, setColumns] = useState<string[]>([]);
   const [mapping, setMapping] = useState<FieldMappingDict>({});
   const [savedMappings, setSavedMappings] = useState<FieldMappingRecord[]>([]);
+  const [customFields, setCustomFields] = useState<CustomField[]>([]);
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
   const [selectedPipeline, setSelectedPipeline] = useState<Pipeline | null>(
     null,
@@ -80,12 +83,33 @@ export function ImportWizard({ accessToken }: { accessToken: string }) {
     listFieldMappings(accessToken, entityType)
       .then(setSavedMappings)
       .catch(() => setSavedMappings([]));
+    // Sprint 17 integration: a "customFields.<name>" mapping target per
+    // active custom field definition, alongside the built-in fields —
+    // see targetFieldOptions below.
+    listActiveCustomFields(accessToken, entityType)
+      .then(setCustomFields)
+      .catch(() => setCustomFields([]));
     if (entityType === 'DEAL') {
       listPipelines(accessToken, { limit: 50 })
         .then((result) => setPipelines(result.data))
         .catch(() => setPipelines([]));
     }
   }, [accessToken, entityType]);
+
+  // Built-in fields + one "customFields.<name>" entry per active custom
+  // field definition — `import-executor.util.ts`'s `mapFields` nests
+  // any target with this prefix into the row's `customFields` object.
+  const targetFieldOptions: Record<string, string> = {
+    ...Object.fromEntries(
+      IMPORT_TARGET_FIELDS[entityType].map((f) => [f, importFieldLabel(f)]),
+    ),
+    ...Object.fromEntries(
+      customFields.map((cf) => [
+        `customFields.${cf.name}`,
+        `${cf.label} (custom)`,
+      ]),
+    ),
+  };
 
   useEffect(() => {
     function run() {
@@ -270,15 +294,7 @@ export function ImportWizard({ accessToken }: { accessToken: string }) {
                   </span>
                   <span className="text-muted-foreground">→</span>
                   <Select
-                    items={{
-                      [SKIP]: "Don't import",
-                      ...Object.fromEntries(
-                        IMPORT_TARGET_FIELDS[entityType].map((f) => [
-                          f,
-                          importFieldLabel(f),
-                        ]),
-                      ),
-                    }}
+                    items={{ [SKIP]: "Don't import", ...targetFieldOptions }}
                     value={mapping[column] || SKIP}
                     onValueChange={(v) =>
                       setMapping((prev) => ({
@@ -292,9 +308,9 @@ export function ImportWizard({ accessToken }: { accessToken: string }) {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value={SKIP}>Don&rsquo;t import</SelectItem>
-                      {IMPORT_TARGET_FIELDS[entityType].map((f) => (
+                      {Object.entries(targetFieldOptions).map(([f, label]) => (
                         <SelectItem key={f} value={f}>
-                          {importFieldLabel(f)}
+                          {label}
                         </SelectItem>
                       ))}
                     </SelectContent>

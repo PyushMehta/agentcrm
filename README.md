@@ -2,7 +2,7 @@
 
 An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 
-> **Status:** Sprint 16 — CSV/JSON Import & Export. Multi-tenant auth
+> **Status:** Sprint 17 — Custom Fields & Objects. Multi-tenant auth
 > (Sprint 1), Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3),
 > Activities & Timeline (Sprint 4), a full sales pipeline with Kanban
 > board (Sprint 5), the AI provider/prompt/tool architecture (Sprint 6),
@@ -13,19 +13,24 @@ An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 > message (Sprint 12), a real SMTP+IMAP mailbox integration (Sprint 13),
 > an in-app notification system reacting to 16 events across every
 > module (Sprint 14), lead scoring and conversion tracking with no new
-> Leads table (Sprint 15), and now transactional CSV/JSON import with
-> reusable field mappings, plus CSV/JSON export — all built on the same
-> `CreateContactDto`/`CreateCompanyDto`/`CreateDealDto` validation and
-> the same `ContactsService`/`CompaniesService`/`DealsService.create()`
-> write path the REST API itself uses, so nothing about Contact/Company/
-> Deal business rules is reimplemented for import. An import either
-> creates every valid row or none at all — validated up front, executed
-> inside one database transaction — and every executed import is logged
-> to a permanent `DataImport` audit trail. **Still no agent memory,
-> multi-tool planning, background jobs, WebSockets, real streaming, or
-> AI-generated email replies** — see [Import / Export](#import--export)
-> below and [`docs/`](docs/) for product and architecture documentation,
-> starting with [`docs/01_PRD.md`](docs/01_PRD.md).
+> Leads table (Sprint 15), transactional CSV/JSON import with reusable
+> field mappings plus CSV/JSON export (Sprint 16), and now
+> Organization-defined custom fields on Contacts, Companies, and Deals —
+> the primary enabler for fork customization without code changes.
+> Field values live in one JSONB `customFields` column per entity (no
+> per-field Prisma migration); field DEFINITIONS (type, constraints,
+> required) are Organization-scoped rows validated at request time with
+> a runtime-built Zod schema — the one place in this codebase Zod is
+> used, since a definition's shape isn't knowable until it's read from
+> the database. An Admin defines a field via
+> `/admin/settings/custom-fields` and it appears on the real
+> Contact/Company/Deal forms and detail pages on the very next page
+> load, no deploy involved. **Still no agent memory, multi-tool
+> planning, background jobs, WebSockets, real streaming, AI-generated
+> email replies, custom-field search/filter, or Custom Objects** — see
+> [Custom Fields](#custom-fields) below and [`docs/`](docs/) for product
+> and architecture documentation, starting with
+> [`docs/01_PRD.md`](docs/01_PRD.md).
 
 ## Stack
 
@@ -3821,47 +3826,286 @@ with email "..." already exists in this organization.'` — the
 - `pnpm build` / `pnpm lint` / `pnpm exec tsc --noEmit` all pass clean,
   repo-wide, for every app and package.
 
+## Custom Fields
+
+Sprint 17. The primary enabler for fork customization without code
+changes — Admins add fields to Contacts, Companies, and Deals from the
+UI, and they show up on the real forms and detail pages immediately.
+
+### Scope boundary
+
+**Fields, not Objects** — this sprint adds custom _fields_ to the three
+existing entities. Custom _Objects_ (new first-class entities like
+"Accounts") are reserved in the schema (`CustomObject`, unused) but not
+wired to anything — explicitly a future sprint per the brief.
+**No custom-field-aware search/filter** — a value can be stored and
+displayed, but there is no `?customFields.industryFocus=SaaS` query
+parameter on any list endpoint this sprint; see Performance
+considerations. **No new permission** — every seeded Role, including
+MEMBER, already carries `contact:write`/`company:write`/`deal:write`
+(see `prisma/seed.ts`), and this app has never enforced a Role/
+Permission decorator on a REST route (see every other Controller's
+class comment) — Custom Fields inherits that same posture rather than
+inventing a `custom-field:manage` gate or being the first feature to
+add role enforcement.
+
+### Architecture
+
+```
+POST /admin/custom-fields  { entityType, name, type, required, ...constraints }
+        ▼
+CustomFieldsController ──► CustomFieldsService ──► CustomFieldsRepository
+                                                      (custom_fields table —
+                                                       one row per DEFINITION)
+
+POST /contacts  { firstName, ..., customFields: { industryFocus: "SaaS" } }
+        ▼
+ContactsController ──► ContactsService.create()
+                          │
+                          ├─► CustomFieldValidator.validateCustomFields(
+                          │     organizationId, 'CONTACT', dto.customFields)
+                          │       │
+                          │       ├─► CustomFieldsRepository.findAllActive(...)
+                          │       │     (live definitions for this org+entityType)
+                          │       └─► buildZodSchema(definition).safeParse(value)
+                          │             (per-field, type-specific — the ONE
+                          │              place this codebase uses Zod)
+                          │
+                          └─► ContactsRepository.create({ ..., customFields:
+                                validationResult.values })
+                                  (Contact.customFields JSONB column —
+                                   one column, not one migration per field)
+```
+
+### Custom field lifecycle
+
+1. **Create a definition** — `POST /admin/custom-fields` (or the
+   `/admin/settings/custom-fields` UI). `name` becomes the literal JSON
+   key written into `Contact`/`Company`/`Deal.customFields`; `label` is
+   the display text.
+2. **Use it** — the very next `POST`/`PATCH` to `/contacts`, `/companies`,
+   or `/deals` can include `customFields: { <name>: <value> }`. The
+   dynamic form inputs on `/contacts/new` etc. fetch the live definition
+   list on mount, so an Admin-created field appears with no frontend
+   deploy.
+3. **Update a definition** — `PATCH /admin/custom-fields/:id` changes
+   `label`/`description`/constraints/`required`/`helpText`/
+   `displayOrder`. `name`, `entityType`, and `type` are immutable (see
+   below).
+4. **Delete a definition** — soft-delete only. Every Contact/Company/
+   Deal that already has a value under that field's `name` keeps it in
+   its `customFields` JSON, untouched — the frontend simply stops
+   fetching (and therefore rendering) an input or a display row for a
+   definition it can no longer see. Orphaned, harmless, per the brief's
+   own instruction.
+
+### Validation flow
+
+`CustomFieldValidator.validateCustomFields(organizationId, entityType,
+customFields, { partial? })` — the one cross-module surface
+`CustomFieldsModule` exports (every other module reaches custom-field
+behavior through this class, never through its Repository, same "only
+one exported surface per module" rule as everywhere else in this
+codebase):
+
+1. Fetch every active `CustomField` definition for this Organization +
+   entity type.
+2. For each key in the incoming `customFields` object: no matching
+   definition → `"Unknown custom field"` error. A `null` value → marked
+   for deletion (see the merge note below), not validated.
+3. Otherwise, `buildZodSchema(definition).safeParse(value)` — a runtime-
+   built Zod schema per field, since the shape isn't knowable until a
+   database row is read (unlike every other DTO in this codebase, whose
+   shape is fixed at compile time and validated with class-validator —
+   see "Why Zod" below).
+4. **`partial: false` (create)** — every currently-required definition
+   not already covered by step 2/3 must resolve to a value, from its
+   `defaultValue` if one exists, or it's a validation error. **`partial:
+true` (update)** — only the keys actually present in this PATCH are
+   checked; an unrelated required field simply absent from the body is
+   never an error, so a pre-existing record never becomes "invalid" the
+   moment something else on it changes (constraint #6 from the brief).
+5. On update, the validated result is merged onto the existing
+   `customFields` object (`mergeCustomFields` — a shared, stateless
+   utility): new/changed keys overwrite, an explicit `null` deletes that
+   one key, everything else is left exactly as it was.
+
+### API summary
+
+| Method | Route                          | Notes                                                                 |
+| ------ | ------------------------------ | --------------------------------------------------------------------- |
+| POST   | `/admin/custom-fields`         | Create a field definition. `409` on a duplicate `(entityType, name)`. |
+| GET    | `/admin/custom-fields`         | Paginated list, optional `entityType` filter.                         |
+| GET    | `/admin/custom-fields/:id`     | `404` (not `403`) for a foreign or nonexistent id.                    |
+| PATCH  | `/admin/custom-fields/:id`     | `name`/`entityType`/`type` are immutable — not accepted here.         |
+| DELETE | `/admin/custom-fields/:id`     | Soft-delete; `204`.                                                   |
+| GET    | `/admin/custom-fields-catalog` | Static reference data (entity types, field types) — no DB read.       |
+
+### Frontend overview
+
+`/admin/settings/custom-fields` — the same hand-rolled tab-bar pattern
+Sprint 16 established (CONTACT/COMPANY/DEAL tabs, no dedicated `Tabs`
+UI primitive in this codebase), a `CustomFieldsTable` per tab, and a
+`CustomFieldForm` whose constraint inputs (min/max length, min/max
+value, options) are shown conditionally by `type`.
+
+Two shared components consume the live definition list wherever a
+Contact/Company/Deal is created, edited, or viewed:
+
+- **`DynamicCustomFields`** — one input per active definition
+  (`Input`/`Select`/`Switch` depending on `type`), wired into
+  `ContactForm`/`CompanyForm`/`DealForm`'s existing controlled-values +
+  submit-mapper pattern via a `customFields: Record<string, unknown>`
+  bucket. Renders nothing when the Organization has no active
+  definitions for that entity type.
+- **`CustomFieldsDisplay`** — a read-only `label: value` grid on
+  `/contacts/:id`, `/companies/:id`, `/deals/:id`, keyed off the live
+  definition list (not off the entity's own `customFields` keys), so an
+  orphaned value from a soft-deleted definition is silently skipped
+  rather than shown as an unlabeled raw JSON key.
+
+### Architectural decisions
+
+- **JSONB, not one column per field** — the brief's own non-negotiable
+  constraint #1, and the concrete reason a fork can add fields without
+  ever running a Prisma migration. The trade-off (no per-key index, no
+  native `?customFields.x=y` filtering) is accepted deliberately — see
+  Performance considerations.
+- **Zod for value validation, class-validator for definition CRUD** — a
+  deliberate, documented split, and the first use of Zod anywhere in
+  this codebase. `CreateCustomFieldDto`/`UpdateCustomFieldDto` (the
+  admin-facing definition shape) are static and validated with
+  class-validator, identical to every other DTO here. A `customFields`
+  VALUE object's shape is different in kind — it isn't knowable until a
+  `CustomField` row is read from the database at request time, which is
+  exactly the problem Zod's runtime schema-building solves and
+  class-validator's compile-time decorators don't.
+- **Not role-gated** — see Scope boundary. The brief's own instruction
+  ("Admins use `contact:write`/etc. — no `custom-field:manage`
+  invented") is applied to its logical, consistent conclusion: since
+  MEMBER already holds those permissions and no route in this app
+  enforces them today, adding a Role check here would make Custom
+  Fields _more_ restrictive than every other CRM resource, which the
+  brief never asked for.
+- **`name` immutable, `label` mutable** — `name` is the literal JSON key
+  already written into potentially thousands of `customFields` blobs;
+  renaming it would silently orphan every existing value under the old
+  key with no way to detect it happened. `label` is purely cosmetic and
+  safe to change freely. `type` is immutable for the same reason:
+  changing TEXT → NUMBER out from under already-stored string values
+  wouldn't corrupt anything (they're just left as-is), but it would make
+  a definition claim a shape its own historical data doesn't honor —
+  confusing rather than harmless, so it's excluded from `UpdateCustomFieldDto`
+  entirely rather than allowed and left to surprise someone later.
+- **Soft-delete, always** — matches this codebase's established
+  "never delete data a user didn't explicitly, individually ask to
+  delete" posture (`docs/02_DATABASE.md` §5) even though a CustomField
+  row is one level removed from the actual data (it's a definition, not
+  a value) — deleting it hard would make "was this field ever defined"
+  unanswerable, and would silently strand any value still sitting in a
+  `customFields` blob with no way to know what it used to mean.
+
+### Performance considerations
+
+- **50 fields per entity type, 100 per Organization** — enforced in
+  `CustomFieldsService.createCustomField` via a `count()` query before
+  insert, per the brief's own explicit trade-off. Documented, not
+  silent: exceeding either returns a clear `400` naming the limit.
+- **No N+1 queries** — `CustomFieldValidator` fetches the full
+  definition set for an entity type in one query
+  (`findAllActive`), never one query per field being validated.
+- **JSONB has no per-key index** — a GIN index on `customFields` would
+  help "does this key exist" lookups but not "filter Contacts where
+  customFields.industryFocus = 'SaaS'" at scale, which is why that
+  filter doesn't exist this sprint (see Scope boundary) rather than
+  being built on an index that wouldn't actually make it fast.
+- **Export reuses the same live-definition fetch** — one query per
+  export call (`ExportService` → `CustomFieldValidator.
+getActiveDefinitions`), not one per exported row, to build the
+  dynamic `customField_<name>` CSV columns.
+
+### Security considerations
+
+- **Full Organization scoping** — every `CustomFieldsRepository` method
+  requires `organizationId`; verified live with a second registered
+  Organization (empty list, `404` — not `403` — on both a cross-org
+  `GET` and a cross-org `DELETE`).
+- **Unknown keys are rejected, not silently dropped or silently
+  stored** — a `customFields` object with a key that has no matching
+  definition is a `400`, naming the unrecognized key, rather than
+  either failing mysteriously or getting written to the database as an
+  un-typed, un-validated blob a future admin can't account for.
+- **Input validation happens before any write** — `CustomFieldValidator`
+  runs before `ContactsRepository.create`/`update` is ever called; a
+  Contact is never partially written with some custom fields validated
+  and others not.
+
+### Integration with Import/Export (Sprint 16)
+
+- **Field mapping** — a CSV/JSON column can map to `customFields.<name>`
+  (a dotted-path convention `import-executor.util.ts`'s `mapFields`
+  recognizes and nests into a `customFields` object on the row, rather
+  than a flat, invalid top-level key). The Import Wizard's mapping
+  dropdown lists every active custom field for the selected entity type
+  alongside the built-in fields, labeled `"<Label> (custom)"`.
+  Verified live: a `Tier` column mapped to `customFields.customerTier`
+  with a valid `SELECT` option previewed and imported correctly; an
+  invalid option was rejected in the preview with the real row number,
+  field, and reason — nothing about custom-field errors is
+  second-class next to built-in-field errors.
+- **Validation reuse, one layer deeper** — `ImportService.validateOne`
+  calls the same `CustomFieldValidator` `ContactsService`/
+  `CompaniesService`/`DealsService.create()` call, so a preview never
+  reports a row "valid" that would actually fail custom-field
+  validation at execute time.
+- **Export** — `ExportService` adds one `customField_<name>` CSV column
+  per active definition (JSON export already carries `customFields` as
+  a nested object on every entity, no changes needed there). Column
+  names use the stable `name`, never the editable `label`, so a
+  re-import of an exported file maps straight back onto the same field.
+
 ## Frontend pages
 
 All under `apps/web/app/`, all requiring a logged-in session except
 `/login` and `/register`:
 
-| Route                   | Purpose                                                                                                                                                                                                                                               |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/login`, `/register`   | Minimal auth bridge — not one of Sprint 2's explicitly listed pages, but a hard prerequisite for the Contacts pages to be reachable at all (see the Sprint 2 implementation report for why).                                                          |
-| `/contacts`             | List — search box, status/source filters, sortable column headers, pagination, linked Company column.                                                                                                                                                 |
-| `/contacts/new`         | Create contact form. Supports `?companyId=` to pre-select a Company (used by the "Add contact" quick action on a Company's detail page).                                                                                                              |
-| `/contacts/[id]`        | View a single contact, including its linked Company (if any) — now also embeds AI Summary (Sprint 7) and a "Draft Follow-up Email" AI Assistant card (Sprint 8).                                                                                      |
-| `/contacts/[id]/edit`   | Edit form, pre-filled.                                                                                                                                                                                                                                |
-| `/companies`            | List — search box, industry filter, sortable column headers (name/employee count/created), pagination.                                                                                                                                                |
-| `/companies/new`        | Create company form, fields grouped into Company / Contact & web presence / Address / Description & notes sections.                                                                                                                                   |
-| `/companies/[id]`       | View a company's details plus its related Contacts and contact count, with quick actions (e.g. "Add contact" pre-fills that Contact's Company) — now also embeds a "Timeline" section (see below).                                                    |
-| `/companies/[id]/edit`  | Edit form, pre-filled.                                                                                                                                                                                                                                |
-| `/activities`           | The global Activities Feed — date-grouped timeline cards, a standing "Pinned" shelf, and a Timeline Filters bar (type, user, date range, pinned, search).                                                                                             |
-| `/activities/new`       | Log-activity form. Supports `?contactId=`/`?companyId=` to pre-select (used by the "Log activity" quick action on Contact/Company detail pages).                                                                                                      |
-| `/activities/[id]`      | Activity details — full Markdown-rendered content, pin/unpin, linked Contact/Company/Deal, mentions.                                                                                                                                                  |
-| `/activities/[id]/edit` | Edit form, pre-filled.                                                                                                                                                                                                                                |
-| `/deals`                | The **Kanban board** — the primary Deals surface, not a CRUD table. Pipeline switcher, search/owner/priority filters, drag-and-drop cards, collapsible columns, per-stage deal counts and totals, polished loading/empty/error states.                |
-| `/deals/new`            | Create deal form. Supports `?pipelineId=`/`?stageId=` (the Kanban column's "+" quick action) and `?companyId=`/`?primaryContactId=` to pre-select.                                                                                                    |
-| `/deals/[id]`           | Deal details — an inline Stage-move `Select` (moves the Deal the same way dragging its card would), all fields, an embedded Timeline (see below), AI Summary (Sprint 7), and an "AI Sales Assistant" section with four AI Assistant cards (Sprint 8). |
-| `/deals/[id]/edit`      | Edit form, pre-filled. Does **not** show Pipeline/Stage fields — see `DealForm`'s `mode` prop and the README's Deals §Stage transitions.                                                                                                              |
-| `/pipelines`            | Pipeline Manager — create, archive/unarchive, delete, and jump to a Pipeline's board or settings.                                                                                                                                                     |
-| `/pipelines/new`        | Create pipeline form (name + description only — Stages are auto-seeded).                                                                                                                                                                              |
-| `/pipelines/[id]`       | Pipeline Settings — rename/archive the Pipeline; add, rename, delete, and reorder (↑/↓ buttons) its Stages.                                                                                                                                           |
-| `/settings`             | AI Status only (Sprint 6) — read-only display of the configured provider, model, streaming flag, and whether a credential is present for it (`GET /ai/health`). No AI feature, no chatbot, no playground — just the config the future ones will read. |
-| `/knowledge-base`       | Document list (search, status filter, upload button/hidden file input) with an `AiRagPanel` query section at the top and Reindex/Delete actions per row (Sprint 9).                                                                                   |
-| `/knowledge-base/[id]`  | Document details — status/chunk-count badges, Reindex/Delete, full extracted content (via `MarkdownContent`), and the raw chunk list with per-chunk section-title metadata (Sprint 9).                                                                |
-| `/automation`           | Workflow List — Test/Edit/Enable-Disable/Delete per row, condition/event/action-count badges, manual test results rendered inline (Sprint 10).                                                                                                        |
-| `/automation/new`       | Create workflow form — the sprint's "simple visual builder" (Event → Condition → Actions), via `WorkflowForm`.                                                                                                                                        |
-| `/automation/[id]/edit` | Edit form, pre-filled — same `WorkflowForm`, full-state resubmission on save.                                                                                                                                                                         |
-| `/chat`                 | AI Chat Assistant — conversation sidebar (new/rename/delete) + message thread (markdown, source cards, copy, retry, auto-scroll) (Sprint 11); extended with a tool-call confirmation card and tool-result indicators (Sprint 12).                     |
-| `/email`                | Email landing — connected-account status at a glance, a 5-message recent preview, links to Accounts and the Inbox (Sprint 13).                                                                                                                        |
-| `/email/accounts`       | Account settings — connect a mailbox (SMTP+IMAP form), per-account Sync now / Disconnect, live status/last-synced/last-error (Sprint 13).                                                                                                             |
-| `/email/messages`       | The **Inbox** — search, account/direction filters, `DataTable` + pagination, a "Linked to" Contact/Company chip per row, Compose (Sprint 13).                                                                                                         |
-| `/email/messages/[id]`  | Email viewer + **Thread viewer**, combined — every message sharing a thread, oldest first, with Reply pre-filling the same `ComposeDialog` (Sprint 13).                                                                                               |
-| `/notifications`        | Search/filter (type, priority, read state) + paginate every notification, Mark read/Delete per row, Mark all read (Sprint 14).                                                                                                                        |
-| `/leads`                | Contacts with `status: LEAD` — search, source/score-range filters, sortable score-color-coded table, checkbox bulk convert (Sprint 15).                                                                                                               |
-| `/admin/import-export`  | Four hand-rolled tabs — Import (5-step wizard: upload → map → preview → confirm), Export (entity/format/filter panel with real file download), History (audit trail, expandable errors), Field Mappings (list/delete + raw-JSON create) (Sprint 16).  |
+| Route                           | Purpose                                                                                                                                                                                                                                               |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/login`, `/register`           | Minimal auth bridge — not one of Sprint 2's explicitly listed pages, but a hard prerequisite for the Contacts pages to be reachable at all (see the Sprint 2 implementation report for why).                                                          |
+| `/contacts`                     | List — search box, status/source filters, sortable column headers, pagination, linked Company column.                                                                                                                                                 |
+| `/contacts/new`                 | Create contact form. Supports `?companyId=` to pre-select a Company (used by the "Add contact" quick action on a Company's detail page).                                                                                                              |
+| `/contacts/[id]`                | View a single contact, including its linked Company (if any) — now also embeds AI Summary (Sprint 7) and a "Draft Follow-up Email" AI Assistant card (Sprint 8).                                                                                      |
+| `/contacts/[id]/edit`           | Edit form, pre-filled.                                                                                                                                                                                                                                |
+| `/companies`                    | List — search box, industry filter, sortable column headers (name/employee count/created), pagination.                                                                                                                                                |
+| `/companies/new`                | Create company form, fields grouped into Company / Contact & web presence / Address / Description & notes sections.                                                                                                                                   |
+| `/companies/[id]`               | View a company's details plus its related Contacts and contact count, with quick actions (e.g. "Add contact" pre-fills that Contact's Company) — now also embeds a "Timeline" section (see below).                                                    |
+| `/companies/[id]/edit`          | Edit form, pre-filled.                                                                                                                                                                                                                                |
+| `/activities`                   | The global Activities Feed — date-grouped timeline cards, a standing "Pinned" shelf, and a Timeline Filters bar (type, user, date range, pinned, search).                                                                                             |
+| `/activities/new`               | Log-activity form. Supports `?contactId=`/`?companyId=` to pre-select (used by the "Log activity" quick action on Contact/Company detail pages).                                                                                                      |
+| `/activities/[id]`              | Activity details — full Markdown-rendered content, pin/unpin, linked Contact/Company/Deal, mentions.                                                                                                                                                  |
+| `/activities/[id]/edit`         | Edit form, pre-filled.                                                                                                                                                                                                                                |
+| `/deals`                        | The **Kanban board** — the primary Deals surface, not a CRUD table. Pipeline switcher, search/owner/priority filters, drag-and-drop cards, collapsible columns, per-stage deal counts and totals, polished loading/empty/error states.                |
+| `/deals/new`                    | Create deal form. Supports `?pipelineId=`/`?stageId=` (the Kanban column's "+" quick action) and `?companyId=`/`?primaryContactId=` to pre-select.                                                                                                    |
+| `/deals/[id]`                   | Deal details — an inline Stage-move `Select` (moves the Deal the same way dragging its card would), all fields, an embedded Timeline (see below), AI Summary (Sprint 7), and an "AI Sales Assistant" section with four AI Assistant cards (Sprint 8). |
+| `/deals/[id]/edit`              | Edit form, pre-filled. Does **not** show Pipeline/Stage fields — see `DealForm`'s `mode` prop and the README's Deals §Stage transitions.                                                                                                              |
+| `/pipelines`                    | Pipeline Manager — create, archive/unarchive, delete, and jump to a Pipeline's board or settings.                                                                                                                                                     |
+| `/pipelines/new`                | Create pipeline form (name + description only — Stages are auto-seeded).                                                                                                                                                                              |
+| `/pipelines/[id]`               | Pipeline Settings — rename/archive the Pipeline; add, rename, delete, and reorder (↑/↓ buttons) its Stages.                                                                                                                                           |
+| `/settings`                     | AI Status only (Sprint 6) — read-only display of the configured provider, model, streaming flag, and whether a credential is present for it (`GET /ai/health`). No AI feature, no chatbot, no playground — just the config the future ones will read. |
+| `/knowledge-base`               | Document list (search, status filter, upload button/hidden file input) with an `AiRagPanel` query section at the top and Reindex/Delete actions per row (Sprint 9).                                                                                   |
+| `/knowledge-base/[id]`          | Document details — status/chunk-count badges, Reindex/Delete, full extracted content (via `MarkdownContent`), and the raw chunk list with per-chunk section-title metadata (Sprint 9).                                                                |
+| `/automation`                   | Workflow List — Test/Edit/Enable-Disable/Delete per row, condition/event/action-count badges, manual test results rendered inline (Sprint 10).                                                                                                        |
+| `/automation/new`               | Create workflow form — the sprint's "simple visual builder" (Event → Condition → Actions), via `WorkflowForm`.                                                                                                                                        |
+| `/automation/[id]/edit`         | Edit form, pre-filled — same `WorkflowForm`, full-state resubmission on save.                                                                                                                                                                         |
+| `/chat`                         | AI Chat Assistant — conversation sidebar (new/rename/delete) + message thread (markdown, source cards, copy, retry, auto-scroll) (Sprint 11); extended with a tool-call confirmation card and tool-result indicators (Sprint 12).                     |
+| `/email`                        | Email landing — connected-account status at a glance, a 5-message recent preview, links to Accounts and the Inbox (Sprint 13).                                                                                                                        |
+| `/email/accounts`               | Account settings — connect a mailbox (SMTP+IMAP form), per-account Sync now / Disconnect, live status/last-synced/last-error (Sprint 13).                                                                                                             |
+| `/email/messages`               | The **Inbox** — search, account/direction filters, `DataTable` + pagination, a "Linked to" Contact/Company chip per row, Compose (Sprint 13).                                                                                                         |
+| `/email/messages/[id]`          | Email viewer + **Thread viewer**, combined — every message sharing a thread, oldest first, with Reply pre-filling the same `ComposeDialog` (Sprint 13).                                                                                               |
+| `/notifications`                | Search/filter (type, priority, read state) + paginate every notification, Mark read/Delete per row, Mark all read (Sprint 14).                                                                                                                        |
+| `/leads`                        | Contacts with `status: LEAD` — search, source/score-range filters, sortable score-color-coded table, checkbox bulk convert (Sprint 15).                                                                                                               |
+| `/admin/import-export`          | Four hand-rolled tabs — Import (5-step wizard: upload → map → preview → confirm), Export (entity/format/filter panel with real file download), History (audit trail, expandable errors), Field Mappings (list/delete + raw-JSON create) (Sprint 16).  |
+| `/admin/settings/custom-fields` | Three hand-rolled tabs (CONTACT/COMPANY/DEAL) — table of active field definitions per tab, plus a create form with constraint inputs shown conditionally by field type (Sprint 17).                                                                   |
 
 `/contacts/[id]`, `/companies/[id]`, and (Sprint 5) `/deals/[id]` each
 embed a **Timeline section**
@@ -4127,7 +4371,8 @@ agentcrm/
 │   │   │                   email/ (+ accounts/, messages/[id] — Sprint 13),
 │   │   │                   notifications/ (Sprint 14),
 │   │   │                   leads/ (Sprint 15),
-│   │   │                   admin/import-export/ (Sprint 16)
+│   │   │                   admin/import-export/ (Sprint 16),
+│   │   │                   admin/settings/custom-fields/ (Sprint 17)
 │   │   ├── components/    app-shell.tsx, data-table.tsx, pagination-controls.tsx,
 │   │   │                    contacts/contact-form.tsx, companies/company-form.tsx,
 │   │   │                    activities/ (activity-card, activity-form, activity-icon,
@@ -4150,6 +4395,10 @@ agentcrm/
 │   │   │                    import-export/ (import-wizard.tsx, export-panel.tsx,
 │   │   │                      import-history-table.tsx, field-mappings-panel.tsx —
 │   │   │                      Sprint 16),
+│   │   │                    custom-fields/ (dynamic-custom-fields.tsx — form inputs,
+│   │   │                      custom-fields-display.tsx — read-only detail-page
+│   │   │                      view, custom-field-form.tsx, custom-fields-table.tsx —
+│   │   │                      Sprint 17),
 │   │   │                    ui/ (+ switch.tsx — Sprint 10; dialog.tsx — Sprint 13)
 │   │   └── lib/            api-client.ts, auth-context.tsx, format.ts (relative-time/
 │   │                         date-grouping/currency-formatting helpers),
@@ -4157,7 +4406,9 @@ agentcrm/
 │   │                         notification-link.ts (Sprint 14),
 │   │                         import-field-catalog.ts, extract-file-columns.ts
 │   │                         (Sprint 16 — UI-population helpers only, never a
-│   │                         validation source; see README)
+│   │                         validation source; see README),
+│   │                         clean-custom-fields.ts (Sprint 17 — strips blank
+│   │                         values before submit; see README)
 │   └── api/             NestJS backend
 │       └── src/
 │           ├── auth/          Register/login/refresh/logout/me, guards, JWT strategy
@@ -4300,6 +4551,21 @@ agentcrm/
 │           │                            (DataImportRepository, FieldMappingRepository),
 │           │                            dto/, ImportExportController (7 routes, no
 │           │                            permission decorator — see README)
+│           ├── custom-fields/            Custom Fields — Sprint 17.
+│           │                            custom-fields.service.ts (definition CRUD +
+│           │                            50/entity-type + 100/org limits),
+│           │                            validators/custom-field.validator.ts
+│           │                            (CustomFieldValidator — the module's one
+│           │                            exported cross-module surface; validates a
+│           │                            customFields value object against live
+│           │                            definitions, used by ContactsService/
+│           │                            CompaniesService/DealsService AND by
+│           │                            import-export/'s ImportService/ExportService),
+│           │                            utils/ (build-zod-schema — the only Zod usage
+│           │                            in this codebase, merge-custom-fields),
+│           │                            repositories/custom-fields.repository.ts,
+│           │                            dto/, CustomFieldsController (6 routes under
+│           │                            /admin, no permission decorator — see README)
 │           ├── prisma/            PrismaService/PrismaModule
 │           ├── health/             GET /health (public)
 │           └── config/              Environment validation (incl. AI_*/OLLAMA_BASE_URL,
@@ -4324,26 +4590,31 @@ agentcrm/
 │   │                       DataImportRecord/FieldMappingRecord/ImportPreviewResult/
 │   │                       ImportExecuteResult/ExportRequestInput/ExportFilters
 │   │                       (Sprint 16),
+│   │                       CustomField/CreateCustomFieldInput/
+│   │                       UpdateCustomFieldInput/CustomFieldsCatalog (Sprint 17),
 │   │                       pagination, etc.) — has a real build step; see note below
 │   └── ui/                Placeholder for a shared component library
 ├── prisma/
 │   ├── schema.prisma       Organization, User, Membership, Role, Permission,
 │   │                        RolePermission, RefreshToken, Contact (leadScore/
-│   │                        convertedAt — Sprint 15), Tag, ContactTag,
-│   │                        Company, CompanyTag, CompanyTagAssignment, Activity,
+│   │                        convertedAt — Sprint 15; customFields — Sprint 17), Tag,
+│   │                        ContactTag, Company (customFields — Sprint 17),
+│   │                        CompanyTag, CompanyTagAssignment, Activity,
 │   │                        ActivityAttachment, ActivityMention, Pipeline,
-│   │                        PipelineStage, Deal, DealTag, DealTagAssignment,
-│   │                        Document, DocumentChunk, DocumentQueryLog,
-│   │                        Workflow, WorkflowAction,
+│   │                        PipelineStage, Deal (customFields — Sprint 17), DealTag,
+│   │                        DealTagAssignment, Document, DocumentChunk,
+│   │                        DocumentQueryLog, Workflow, WorkflowAction,
 │   │                        Conversation, ConversationMessage,
 │   │                        EmailAccount, EmailMessage, EmailAttachment,
 │   │                        Notification (LEAD_CONVERTED value added Sprint 15),
 │   │                        DataImport, FieldMapping (Sprint 16 — uuid PKs, not the
 │   │                        brief's suggested cuid(), see README §Architectural
-│   │                        decisions)
+│   │                        decisions), CustomField, CustomObject (Sprint 17 —
+│   │                        CustomObject declared but not wired to anything, see
+│   │                        README's Scope boundary)
 │   ├── seed.ts               Seeds OWNER/ADMIN/MEMBER roles + permissions (org-management
 │   │                            + ten CRM resource keys granted to every role — Sprint 12;
-│   │                            no new permission for Sprint 13, 14, 15, or 16 — see README)
+│   │                            no new permission for Sprint 13, 14, 15, 16, or 17 — see README)
 │   └── migrations/
 ├── docker/
 │   └── postgres/init/       Runs once against an empty Postgres data dir
@@ -4387,7 +4658,7 @@ Run from the repo root:
   files before every commit ([`.husky/pre-commit`](.husky/pre-commit)).
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
   install → lint → typecheck on every push and pull request against `main`.
-- No automated tests yet (explicitly out of scope through Sprint 16) — the
+- No automated tests yet (explicitly out of scope through Sprint 17) — the
   layered architecture (Controller → Service → Repository, everything
   injected) is structured so unit tests can mock each layer's
   dependencies when they're added.

@@ -36,6 +36,7 @@ export class ContactResponseDto implements ContactShape {
   createdBy!: { id: string; name: string };
   leadScore!: number | null;
   convertedAt!: string | null;
+  customFields!: Record<string, unknown> | null;
   createdAt!: string;
   updatedAt!: string;
 
@@ -66,6 +67,8 @@ export class ContactResponseDto implements ContactShape {
     dto.createdBy = { id: contact.createdBy.id, name: contact.createdBy.name };
     dto.leadScore = contact.leadScore;
     dto.convertedAt = contact.convertedAt?.toISOString() ?? null;
+    dto.customFields =
+      (contact.customFields as Record<string, unknown> | null) ?? null;
     dto.createdAt = contact.createdAt.toISOString();
     dto.updatedAt = contact.updatedAt.toISOString();
     return dto;

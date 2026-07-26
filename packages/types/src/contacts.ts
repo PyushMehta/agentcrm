@@ -66,6 +66,10 @@ export interface Contact {
   // interface for the narrower, lead-focused view of the same data.
   leadScore: number | null;
   convertedAt: string | null;
+  // Custom Fields (Sprint 17) — see custom-fields.ts. `null` for any
+  // Contact created before its Organization defined its first Contact
+  // custom field.
+  customFields: Record<string, unknown> | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -84,6 +88,7 @@ export interface CreateContactInput {
   linkedin?: string;
   timezone?: string;
   tags?: string[];
+  customFields?: Record<string, unknown>;
 }
 
 export type UpdateContactInput = Partial<CreateContactInput>;

@@ -21,7 +21,13 @@ export default function NewCompanyPage() {
     <AppShell>
       <div className="flex flex-col gap-4">
         <h1 className="text-xl font-bold tracking-tight">New company</h1>
-        <CompanyForm onSubmit={handleSubmit} submitLabel="Create company" />
+        {session && (
+          <CompanyForm
+            accessToken={session.accessToken}
+            onSubmit={handleSubmit}
+            submitLabel="Create company"
+          />
+        )}
       </div>
     </AppShell>
   );

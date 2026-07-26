@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { Company, CreateContactInput } from '@agentcrm/types';
 import { CONTACT_SOURCES, CONTACT_STATUSES } from '@agentcrm/types';
 import { listCompanies } from '@/lib/api-client';
+import { cleanCustomFields } from '@/lib/clean-custom-fields';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -15,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { DynamicCustomFields } from '@/components/custom-fields/dynamic-custom-fields';
 
 export interface ContactFormValues {
   firstName: string;
@@ -30,6 +32,7 @@ export interface ContactFormValues {
   linkedin: string;
   timezone: string;
   tags: string;
+  customFields: Record<string, unknown>;
 }
 
 const EMPTY_VALUES: ContactFormValues = {
@@ -46,6 +49,7 @@ const EMPTY_VALUES: ContactFormValues = {
   linkedin: '',
   timezone: '',
   tags: '',
+  customFields: {},
 };
 
 const NONE = '__none__';
@@ -71,6 +75,7 @@ function toCreateInput(values: ContactFormValues): CreateContactInput {
       .split(',')
       .map((tag) => tag.trim())
       .filter(Boolean),
+    customFields: cleanCustomFields(values.customFields),
   };
 }
 
@@ -278,6 +283,13 @@ export function ContactForm({
           onChange={(e) => set('notes', e.target.value)}
         />
       </Field>
+
+      <DynamicCustomFields
+        accessToken={accessToken}
+        entityType="CONTACT"
+        value={values.customFields}
+        onChange={(customFields) => set('customFields', customFields)}
+      />
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 

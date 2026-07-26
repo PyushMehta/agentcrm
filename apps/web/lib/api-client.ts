@@ -49,6 +49,12 @@ import type {
   ImportHistoryQueryParams,
   ImportExecuteResult,
   ImportPreviewResult,
+  CreateCustomFieldInput,
+  CustomField,
+  CustomFieldEntityType,
+  CustomFieldsCatalog,
+  CustomFieldsQueryParams,
+  UpdateCustomFieldInput,
   Lead,
   LeadsQueryParams,
   MarkAllReadResult,
@@ -1395,4 +1401,79 @@ export async function downloadExport(
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
+}
+
+// --- Custom Fields (Sprint 17) ------------------------------------------
+
+export function createCustomField(
+  accessToken: string,
+  input: CreateCustomFieldInput,
+): Promise<CustomField> {
+  return apiFetch('/admin/custom-fields', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function listCustomFields(
+  accessToken: string,
+  params: CustomFieldsQueryParams = {},
+): Promise<PaginatedResult<CustomField>> {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.limit) search.set('limit', String(params.limit));
+  if (params.entityType) search.set('entityType', params.entityType);
+  const qs = search.toString();
+  return apiFetch(`/admin/custom-fields${qs ? `?${qs}` : ''}`, { accessToken });
+}
+
+/** Every active custom field for one entity type, unpaginated — what
+ * the dynamic field inputs on a Contact/Company/Deal form/detail page
+ * actually need (a limit of 50 per entity type, see the API's own
+ * limit, makes "just fetch them all" reasonable). */
+export async function listActiveCustomFields(
+  accessToken: string,
+  entityType: CustomFieldEntityType,
+): Promise<CustomField[]> {
+  const result = await listCustomFields(accessToken, {
+    entityType,
+    limit: 100,
+  });
+  return result.data;
+}
+
+export function getCustomField(
+  accessToken: string,
+  id: string,
+): Promise<CustomField> {
+  return apiFetch(`/admin/custom-fields/${id}`, { accessToken });
+}
+
+export function updateCustomField(
+  accessToken: string,
+  id: string,
+  input: UpdateCustomFieldInput,
+): Promise<CustomField> {
+  return apiFetch(`/admin/custom-fields/${id}`, {
+    method: 'PATCH',
+    body: input,
+    accessToken,
+  });
+}
+
+export function deleteCustomField(
+  accessToken: string,
+  id: string,
+): Promise<void> {
+  return apiFetch(`/admin/custom-fields/${id}`, {
+    method: 'DELETE',
+    accessToken,
+  });
+}
+
+export function getCustomFieldsCatalog(
+  accessToken: string,
+): Promise<CustomFieldsCatalog> {
+  return apiFetch('/admin/custom-fields-catalog', { accessToken });
 }

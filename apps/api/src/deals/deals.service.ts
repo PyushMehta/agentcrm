@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   forwardRef,
   Inject,
   Injectable,
@@ -22,6 +23,8 @@ import { CompaniesService } from '../companies/companies.service';
 import { MembershipsService } from '../organizations/memberships.service';
 import { PipelinesService } from '../pipelines/pipelines.service';
 import { StagesService } from '../pipelines/stages.service';
+import { CustomFieldValidator } from '../custom-fields/validators/custom-field.validator';
+import { mergeCustomFields } from '../custom-fields/utils/merge-custom-fields.util';
 import type { WorkflowEventEntity } from '../workflows/interfaces/workflow-event.interface';
 
 interface DerivedStatusFields {
@@ -70,6 +73,7 @@ export class DealsService {
     private readonly pipelinesService: PipelinesService,
     @Inject(forwardRef(() => StagesService))
     private readonly stagesService: StagesService,
+    private readonly customFieldValidator: CustomFieldValidator,
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
@@ -113,6 +117,18 @@ export class DealsService {
       await this.assertIsOrganizationMember(dto.ownerId, organizationId);
     }
 
+    const customFieldsResult =
+      await this.customFieldValidator.validateCustomFields(
+        organizationId,
+        'DEAL',
+        dto.customFields,
+      );
+    if (!customFieldsResult.valid) {
+      throw new BadRequestException(
+        `Invalid custom fields: ${customFieldsResult.errors.map((e) => `${e.field} ${e.reason}`).join(', ')}`,
+      );
+    }
+
     const tags = await this.dealTagsRepository.findOrCreateMany(
       organizationId,
       createdById,
@@ -145,6 +161,7 @@ export class DealsService {
         wonAt: derived.wonAt ?? undefined,
         lostAt: derived.lostAt ?? undefined,
         metadata: dto.metadata as Prisma.InputJsonValue | undefined,
+        customFields: customFieldsResult.values as Prisma.InputJsonValue,
         tagIds: tags.map((tag) => tag.id),
       },
       client,
@@ -272,6 +289,25 @@ export class DealsService {
       tagIds = tags.map((tag) => tag.id);
     }
 
+    let customFields: Prisma.InputJsonValue | undefined;
+    if (dto.customFields !== undefined) {
+      const result = await this.customFieldValidator.validateCustomFields(
+        organizationId,
+        'DEAL',
+        dto.customFields,
+        { partial: true },
+      );
+      if (!result.valid) {
+        throw new BadRequestException(
+          `Invalid custom fields: ${result.errors.map((e) => `${e.field} ${e.reason}`).join(', ')}`,
+        );
+      }
+      customFields = mergeCustomFields(
+        existing.customFields as Record<string, unknown> | null,
+        result,
+      ) as Prisma.InputJsonValue;
+    }
+
     const updated = await this.dealsRepository.update(id, {
       companyId: dto.companyId,
       primaryContactId: dto.primaryContactId,
@@ -287,6 +323,7 @@ export class DealsService {
         : undefined,
       priority: dto.priority,
       metadata: dto.metadata as Prisma.InputJsonValue | undefined,
+      customFields,
       tagIds,
     });
 

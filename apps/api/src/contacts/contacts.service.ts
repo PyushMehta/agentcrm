@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   forwardRef,
   Inject,
@@ -6,6 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import type { Prisma } from '@prisma/client';
 import {
   ContactsRepository,
   ContactFilters,
@@ -19,6 +21,8 @@ import { QueryContactsDto } from './dto/query-contacts.dto';
 import { ContactResponseDto } from './dto/contact-response.dto';
 import { PaginatedContactsResponseDto } from './dto/paginated-contacts-response.dto';
 import { CompaniesService } from '../companies/companies.service';
+import { CustomFieldValidator } from '../custom-fields/validators/custom-field.validator';
+import { mergeCustomFields } from '../custom-fields/utils/merge-custom-fields.util';
 import type { WorkflowEventEntity } from '../workflows/interfaces/workflow-event.interface';
 
 /**
@@ -56,6 +60,7 @@ export class ContactsService {
     private readonly tagsRepository: TagsRepository,
     @Inject(forwardRef(() => CompaniesService))
     private readonly companiesService: CompaniesService,
+    private readonly customFieldValidator: CustomFieldValidator,
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
@@ -83,6 +88,18 @@ export class ContactsService {
       );
     }
 
+    const customFieldsResult =
+      await this.customFieldValidator.validateCustomFields(
+        organizationId,
+        'CONTACT',
+        dto.customFields,
+      );
+    if (!customFieldsResult.valid) {
+      throw new BadRequestException(
+        `Invalid custom fields: ${customFieldsResult.errors.map((e) => `${e.field} ${e.reason}`).join(', ')}`,
+      );
+    }
+
     const tags = await this.tagsRepository.findOrCreateMany(
       organizationId,
       createdById,
@@ -106,6 +123,7 @@ export class ContactsService {
         website: dto.website,
         linkedin: dto.linkedin,
         timezone: dto.timezone,
+        customFields: customFieldsResult.values as Prisma.InputJsonValue,
         tagIds: tags.map((tag) => tag.id),
       },
       client,
@@ -216,6 +234,29 @@ export class ContactsService {
       tagIds = tags.map((tag) => tag.id);
     }
 
+    let customFields: Prisma.InputJsonValue | undefined;
+    if (dto.customFields !== undefined) {
+      // `{ partial: true }` — see CustomFieldValidator's doc comment:
+      // only the keys actually present in this PATCH are checked, so a
+      // pre-existing Contact never fails validation over an unrelated
+      // required field it simply predates.
+      const result = await this.customFieldValidator.validateCustomFields(
+        organizationId,
+        'CONTACT',
+        dto.customFields,
+        { partial: true },
+      );
+      if (!result.valid) {
+        throw new BadRequestException(
+          `Invalid custom fields: ${result.errors.map((e) => `${e.field} ${e.reason}`).join(', ')}`,
+        );
+      }
+      customFields = mergeCustomFields(
+        existing.customFields as Record<string, unknown> | null,
+        result,
+      ) as Prisma.InputJsonValue;
+    }
+
     const updated = await this.contactsRepository.update(id, {
       firstName: dto.firstName,
       lastName: dto.lastName,
@@ -229,6 +270,7 @@ export class ContactsService {
       website: dto.website,
       linkedin: dto.linkedin,
       timezone: dto.timezone,
+      customFields,
       tagIds,
     });
 

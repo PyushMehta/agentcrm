@@ -22,6 +22,7 @@ import { EmailModule } from './email/email.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { LeadsModule } from './leads/leads.module';
 import { ImportExportModule } from './import-export/import-export.module';
+import { CustomFieldsModule } from './custom-fields/custom-fields.module';
 import { HealthModule } from './health/health.module';
 
 @Module({
@@ -59,6 +60,7 @@ import { HealthModule } from './health/health.module';
     NotificationsModule,
     LeadsModule,
     ImportExportModule,
+    CustomFieldsModule,
     HealthModule,
   ],
 })

@@ -3,6 +3,7 @@ import {
   IsArray,
   IsEmail,
   IsIn,
+  IsObject,
   IsOptional,
   IsString,
   IsUrl,
@@ -89,4 +90,14 @@ export class CreateContactDto {
   @IsString({ each: true })
   @MaxLength(50, { each: true })
   tags?: string[];
+
+  // Sprint 17: shape-only here (an object of unknown keys) — the real
+  // per-key validation (does this key have a definition, is the value
+  // the right type) happens in ContactsService via CustomFieldValidator,
+  // against this Organization's live CustomField definitions, which a
+  // static decorator can't express. See prisma/schema.prisma's Contact
+  // comment and README.md "Custom Fields."
+  @IsOptional()
+  @IsObject()
+  customFields?: Record<string, unknown>;
 }

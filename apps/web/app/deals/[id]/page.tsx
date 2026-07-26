@@ -41,6 +41,7 @@ import {
   CalendarClock,
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/format';
+import { CustomFieldsDisplay } from '@/components/custom-fields/custom-fields-display';
 
 const STATUS_VARIANT: Record<Deal['status'], 'secondary' | 'outline'> = {
   OPEN: 'secondary',
@@ -232,6 +233,14 @@ export default function DealDetailsPage({
                 </CardContent>
               )}
             </Card>
+
+            {session && (
+              <CustomFieldsDisplay
+                accessToken={session.accessToken}
+                entityType="DEAL"
+                customFields={deal.customFields}
+              />
+            )}
 
             {session && (
               <AiSummaryCard

@@ -23,6 +23,7 @@ import { EntityTimeline } from '@/components/activities/entity-timeline';
 import { AiSummaryCard } from '@/components/ai/ai-summary-card';
 import { AiRagPanel } from '@/components/rag/ai-rag-panel';
 import { EmailHistoryCard } from '@/components/email/email-history-card';
+import { CustomFieldsDisplay } from '@/components/custom-fields/custom-fields-display';
 
 export default function CompanyDetailsPage({
   params,
@@ -208,6 +209,14 @@ export default function CompanyDetailsPage({
                 </CardContent>
               )}
             </Card>
+
+            {session && (
+              <CustomFieldsDisplay
+                accessToken={session.accessToken}
+                entityType="COMPANY"
+                customFields={company.customFields}
+              />
+            )}
 
             <Card>
               <CardHeader>

@@ -7,6 +7,7 @@ import { ContactsModule } from '../contacts/contacts.module';
 import { CompaniesModule } from '../companies/companies.module';
 import { OrganizationsModule } from '../organizations/organizations.module';
 import { PipelinesModule } from '../pipelines/pipelines.module';
+import { CustomFieldsModule } from '../custom-fields/custom-fields.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { PipelinesModule } from '../pipelines/pipelines.module';
     // forwardRef: see PipelinesModule's matching note — this is the
     // other half of the Deals↔Pipelines cycle.
     forwardRef(() => PipelinesModule),
+    CustomFieldsModule,
   ],
   controllers: [DealsController],
   providers: [DealsService, DealsRepository, DealTagsRepository],

@@ -78,6 +78,8 @@ model Organization {
   notifications     Notification[]
   dataImports       DataImport[]
   fieldMappings     FieldMapping[]
+  customFields      CustomField[]
+  customObjects     CustomObject[]
 
   @@map("organizations")
 }
@@ -298,6 +300,16 @@ model Contact {
   leadScore   Int?      @map("lead_score")
   convertedAt DateTime? @map("converted_at")
 
+  // Custom Fields (Sprint 17) — arbitrary Organization-defined key/value
+  // data, keyed by CustomField.name, e.g. { "industryFocus": "SaaS" }.
+  // Deliberately a single JSONB column, not one Prisma-migrated column
+  // per field — see CustomField's comment and README.md "Custom Fields
+  // §Architectural decisions." No index on this column: a GIN index
+  // would help exact-key lookups but not the general "filter by any
+  // custom field" case, and this sprint doesn't implement custom-field
+  // filtering — see README's Performance considerations.
+  customFields Json? @map("custom_fields")
+
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
   deletedAt DateTime? @map("deleted_at")
@@ -445,6 +457,10 @@ model Company {
   postalCode    String?          @map("postal_code")
   timezone      String?
   notes         String?
+
+  // Custom Fields (Sprint 17) — see the matching Contact.customFields
+  // comment; identical treatment.
+  customFields Json? @map("custom_fields")
 
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
@@ -915,6 +931,10 @@ model Deal {
   // summarization, and next-best-action suggestions (all explicitly named
   // in the sprint brief); unused by any code shipped in this sprint.
   metadata          Json?
+
+  // Custom Fields (Sprint 17) — see the matching Contact.customFields
+  // comment; identical treatment.
+  customFields Json? @map("custom_fields")
 
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
@@ -1670,4 +1690,113 @@ model FieldMapping {
   @@unique([organizationId, name, entityType])
   @@index([organizationId, entityType])
   @@map("field_mappings")
+}
+
+// =============================================================================
+// Sprint 17 — Custom Fields & Objects
+//
+// The primary enabler for fork customization without code changes. Field
+// VALUES live in the `customFields` JSONB column added to Contact/Company/
+// Deal above (no per-field Prisma migration — see this section's
+// CustomField comment); field DEFINITIONS live here, one row per field,
+// Organization-scoped. Deliberately reuses `DataImportEntityType`'s
+// CONTACT/COMPANY/DEAL vocabulary conceptually but declares its own
+// `CustomFieldEntityType` enum rather than importing Sprint 16's — the two
+// modules have no reason to depend on each other's schema, even though
+// their entity vocabularies happen to be identical today.
+// =============================================================================
+
+enum CustomFieldEntityType {
+  CONTACT
+  COMPANY
+  DEAL
+}
+
+enum CustomFieldType {
+  TEXT
+  NUMBER
+  DATE
+  SELECT
+  CHECKBOX
+  EMAIL
+  URL
+  PHONE
+}
+
+// ---------------------------------------------------------------------------
+// CustomField — one Organization-defined field on Contact, Company, or
+// Deal. `name` is the JSON key written into that entity's `customFields`
+// column (immutable once created — changing it would silently orphan
+// every existing value under the old key, see README.md "Custom Fields
+// §Why name is immutable but label is mutable"); `label` is the
+// user-facing display text and IS editable. Soft-deletable
+// (`deletedAt`): deleting a definition never touches existing entities'
+// stored `customFields` values — they become orphaned (harmless, simply
+// not rendered) rather than silently destroyed, matching this codebase's
+// general "never delete data a user didn't explicitly ask to delete"
+// posture (docs/02_DATABASE.md §5) even though CustomField values
+// themselves live one level removed, inside a JSON blob this table
+// doesn't directly own.
+// ---------------------------------------------------------------------------
+model CustomField {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+
+  name        String
+  label       String
+  description String?
+
+  entityType CustomFieldEntityType @map("entity_type")
+  type       CustomFieldType
+
+  required Boolean @default(false)
+
+  // Constraints — only the ones relevant to `type` are ever set; see
+  // apps/api/src/custom-fields/utils/build-zod-schema.util.ts for how
+  // each is applied.
+  minLength    Int?    @map("min_length")
+  maxLength    Int?    @map("max_length")
+  minValue     Int?    @map("min_value")
+  maxValue     Int?    @map("max_value")
+  options      Json?
+  defaultValue String? @map("default_value")
+
+  displayOrder Int     @default(0) @map("display_order")
+  helpText     String? @map("help_text")
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  // A field name is unique per Organization per entity type — "industryFocus"
+  // can exist once on CONTACT and, independently, once on COMPANY.
+  @@unique([organizationId, entityType, name])
+  @@index([organizationId, entityType])
+  @@map("custom_fields")
+}
+
+// ---------------------------------------------------------------------------
+// CustomObject — reserved for a future sprint (new first-class entities
+// like "Accounts" or "Prospects", beyond adding fields to the existing
+// Contact/Company/Deal). Declared now so the eventual migration doesn't
+// have to retrofit around live CustomField data, but NOT wired to any
+// Service/Controller/route in this sprint — see the Sprint 17 brief's
+// "Custom Objects are reserved, not built."
+// ---------------------------------------------------------------------------
+model CustomObject {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+
+  name  String
+  label String
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([organizationId, name])
+  @@map("custom_objects")
 }

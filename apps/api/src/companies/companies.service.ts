@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   forwardRef,
   Inject,
@@ -6,6 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import type { Prisma } from '@prisma/client';
 import {
   CompaniesRepository,
   CompanyFilters,
@@ -20,6 +22,8 @@ import { CompanyResponseDto } from './dto/company-response.dto';
 import { PaginatedCompaniesResponseDto } from './dto/paginated-companies-response.dto';
 import { ContactsService } from '../contacts/contacts.service';
 import { PaginatedContactsResponseDto } from '../contacts/dto/paginated-contacts-response.dto';
+import { CustomFieldValidator } from '../custom-fields/validators/custom-field.validator';
+import { mergeCustomFields } from '../custom-fields/utils/merge-custom-fields.util';
 import type { WorkflowEventEntity } from '../workflows/interfaces/workflow-event.interface';
 
 /**
@@ -51,6 +55,7 @@ export class CompaniesService {
     private readonly companyTagsRepository: CompanyTagsRepository,
     @Inject(forwardRef(() => ContactsService))
     private readonly contactsService: ContactsService,
+    private readonly customFieldValidator: CustomFieldValidator,
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
@@ -72,6 +77,18 @@ export class CompaniesService {
         dto.domain,
         undefined,
         client,
+      );
+    }
+
+    const customFieldsResult =
+      await this.customFieldValidator.validateCustomFields(
+        organizationId,
+        'COMPANY',
+        dto.customFields,
+      );
+    if (!customFieldsResult.valid) {
+      throw new BadRequestException(
+        `Invalid custom fields: ${customFieldsResult.errors.map((e) => `${e.field} ${e.reason}`).join(', ')}`,
       );
     }
 
@@ -109,6 +126,7 @@ export class CompaniesService {
         postalCode: dto.postalCode,
         timezone: dto.timezone,
         notes: dto.notes,
+        customFields: customFieldsResult.values as Prisma.InputJsonValue,
         tagIds: tags.map((tag) => tag.id),
       },
       client,
@@ -189,6 +207,25 @@ export class CompaniesService {
       tagIds = tags.map((tag) => tag.id);
     }
 
+    let customFields: Prisma.InputJsonValue | undefined;
+    if (dto.customFields !== undefined) {
+      const result = await this.customFieldValidator.validateCustomFields(
+        organizationId,
+        'COMPANY',
+        dto.customFields,
+        { partial: true },
+      );
+      if (!result.valid) {
+        throw new BadRequestException(
+          `Invalid custom fields: ${result.errors.map((e) => `${e.field} ${e.reason}`).join(', ')}`,
+        );
+      }
+      customFields = mergeCustomFields(
+        existing.customFields as Record<string, unknown> | null,
+        result,
+      ) as Prisma.InputJsonValue;
+    }
+
     const updated = await this.companiesRepository.update(id, {
       name: dto.name,
       legalName: dto.legalName,
@@ -211,6 +248,7 @@ export class CompaniesService {
       postalCode: dto.postalCode,
       timezone: dto.timezone,
       notes: dto.notes,
+      customFields,
       tagIds,
     });
 

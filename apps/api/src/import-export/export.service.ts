@@ -1,11 +1,41 @@
 import { Injectable } from '@nestjs/common';
 import { stringify } from 'csv-stringify/sync';
+import type { CustomField } from '@prisma/client';
 import type { Contact, Company, Deal, ExportFilters } from '@agentcrm/types';
 import { ContactsService } from '../contacts/contacts.service';
 import { CompaniesService } from '../companies/companies.service';
 import { DealsService } from '../deals/deals.service';
+import { CustomFieldValidator } from '../custom-fields/validators/custom-field.validator';
 
 const EXPORT_PAGE_SIZE = 500;
+
+type Flatten<T> = {
+  columns: string[];
+  row: (item: T) => Record<string, unknown>;
+};
+
+/** Appends one `customField_<name>` column per active definition — the
+ * brief's "Export Contacts as CSV → custom fields appear as extra
+ * columns." Column names use `name` (the stable JSON key), never
+ * `label` (free-text and editable), so a re-import of this same file
+ * maps back onto the same custom field via a `customFields.<name>`
+ * FieldMapping target — see import-executor.util.ts's `mapFields`. */
+function withCustomFieldColumns<
+  T extends { customFields: Record<string, unknown> | null },
+>(base: Flatten<T>, definitions: CustomField[]): Flatten<T> {
+  if (definitions.length === 0) return base;
+  const customColumns = definitions.map((def) => `customField_${def.name}`);
+  return {
+    columns: [...base.columns, ...customColumns],
+    row: (item: T) => {
+      const row = base.row(item);
+      for (const def of definitions) {
+        row[`customField_${def.name}`] = item.customFields?.[def.name] ?? '';
+      }
+      return row;
+    },
+  };
+}
 
 export interface ExportResult {
   /** e.g. "contacts-2026-07-26.csv" */
@@ -32,6 +62,7 @@ export class ExportService {
     private readonly contactsService: ContactsService,
     private readonly companiesService: CompaniesService,
     private readonly dealsService: DealsService,
+    private readonly customFieldValidator: CustomFieldValidator,
   ) {}
 
   async exportContacts(
@@ -50,9 +81,16 @@ export class ExportService {
       }),
     );
     const filtered = this.filterByDateRange(rows, filters);
-    return format === 'csv'
-      ? this.toCsvResult('contacts', filtered, flattenContact)
-      : this.toJsonResult('contacts', filtered);
+    if (format !== 'csv') return this.toJsonResult('contacts', filtered);
+    const definitions = await this.customFieldValidator.getActiveDefinitions(
+      organizationId,
+      'CONTACT',
+    );
+    return this.toCsvResult(
+      'contacts',
+      filtered,
+      withCustomFieldColumns(flattenContact, definitions),
+    );
   }
 
   async exportCompanies(
@@ -70,9 +108,16 @@ export class ExportService {
       }),
     );
     const filtered = this.filterByDateRange(rows, filters);
-    return format === 'csv'
-      ? this.toCsvResult('companies', filtered, flattenCompany)
-      : this.toJsonResult('companies', filtered);
+    if (format !== 'csv') return this.toJsonResult('companies', filtered);
+    const definitions = await this.customFieldValidator.getActiveDefinitions(
+      organizationId,
+      'COMPANY',
+    );
+    return this.toCsvResult(
+      'companies',
+      filtered,
+      withCustomFieldColumns(flattenCompany, definitions),
+    );
   }
 
   async exportDeals(
@@ -91,9 +136,16 @@ export class ExportService {
       }),
     );
     const filtered = this.filterByDateRange(rows, filters);
-    return format === 'csv'
-      ? this.toCsvResult('deals', filtered, flattenDeal)
-      : this.toJsonResult('deals', filtered);
+    if (format !== 'csv') return this.toJsonResult('deals', filtered);
+    const definitions = await this.customFieldValidator.getActiveDefinitions(
+      organizationId,
+      'DEAL',
+    );
+    return this.toCsvResult(
+      'deals',
+      filtered,
+      withCustomFieldColumns(flattenDeal, definitions),
+    );
   }
 
   async exportAll(

@@ -56,6 +56,8 @@ export interface Company {
   tags: string[];
   contactCount: number;
   createdBy: { id: string; name: string };
+  // Custom Fields (Sprint 17) — see custom-fields.ts.
+  customFields: Record<string, unknown> | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -90,6 +92,7 @@ export interface CreateCompanyInput {
   timezone?: string;
   notes?: string;
   tags?: string[];
+  customFields?: Record<string, unknown>;
 }
 
 export type UpdateCompanyInput = Partial<CreateCompanyInput>;

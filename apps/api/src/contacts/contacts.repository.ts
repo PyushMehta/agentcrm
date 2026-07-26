@@ -30,6 +30,7 @@ export interface CreateContactData {
   website?: string;
   linkedin?: string;
   timezone?: string;
+  customFields?: Prisma.InputJsonValue;
   tagIds: string[];
 }
 
@@ -46,6 +47,7 @@ export interface UpdateContactData {
   website?: string | null;
   linkedin?: string | null;
   timezone?: string | null;
+  customFields?: Prisma.InputJsonValue;
   /** Undefined = leave tags untouched; an array (possibly empty) = fully
    * replace the contact's tag set with this one. See
    * ContactsService.update. */
@@ -144,6 +146,7 @@ export class ContactsRepository {
         website: data.website,
         linkedin: data.linkedin,
         timezone: data.timezone,
+        customFields: data.customFields,
         tags: {
           create: data.tagIds.map((tagId) => ({ tagId })),
         },

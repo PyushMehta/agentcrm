@@ -34,6 +34,7 @@ function toFormValues(company: Company): Partial<CompanyFormValues> {
     timezone: company.timezone ?? '',
     notes: company.notes ?? '',
     tags: company.tags.join(', '),
+    customFields: company.customFields ?? {},
   };
 }
 
@@ -70,8 +71,9 @@ export default function EditCompanyPage({
       <div className="flex flex-col gap-4">
         <h1 className="text-xl font-bold tracking-tight">Edit company</h1>
         {error && <p className="text-sm text-destructive">{error}</p>}
-        {company && (
+        {company && session && (
           <CompanyForm
+            accessToken={session.accessToken}
             initialValues={toFormValues(company)}
             onSubmit={handleSubmit}
             submitLabel="Save changes"

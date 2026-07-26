@@ -38,6 +38,7 @@ export interface CreateCompanyData {
   postalCode?: string;
   timezone?: string;
   notes?: string;
+  customFields?: Prisma.InputJsonValue;
   tagIds: string[];
 }
 
@@ -62,6 +63,7 @@ export interface UpdateCompanyData {
   postalCode?: string | null;
   timezone?: string | null;
   notes?: string | null;
+  customFields?: Prisma.InputJsonValue;
   /** Undefined = leave tags untouched; an array (possibly empty) fully
    * replaces the company's tag set. Same contract as Sprint 2's
    * UpdateContactData.tagIds. */
@@ -168,6 +170,7 @@ export class CompaniesRepository {
         postalCode: data.postalCode,
         timezone: data.timezone,
         notes: data.notes,
+        customFields: data.customFields,
         tags: { create: data.tagIds.map((tagId) => ({ tagId })) },
       },
       include: COMPANY_INCLUDE,

@@ -33,6 +33,7 @@ export class DealResponseDto implements DealShape {
   metadata!: Record<string, unknown> | null;
   tags!: string[];
   createdBy!: { id: string; name: string };
+  customFields!: Record<string, unknown> | null;
   createdAt!: string;
   updatedAt!: string;
 
@@ -77,6 +78,8 @@ export class DealResponseDto implements DealShape {
     dto.metadata = (deal.metadata as Record<string, unknown> | null) ?? null;
     dto.tags = deal.tags.map((assignment) => assignment.tag.name);
     dto.createdBy = { id: deal.createdBy.id, name: deal.createdBy.name };
+    dto.customFields =
+      (deal.customFields as Record<string, unknown> | null) ?? null;
     dto.createdAt = deal.createdAt.toISOString();
     dto.updatedAt = deal.updatedAt.toISOString();
     return dto;

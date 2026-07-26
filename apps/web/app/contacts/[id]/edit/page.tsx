@@ -26,6 +26,7 @@ function toFormValues(contact: Contact): Partial<ContactFormValues> {
     linkedin: contact.linkedin ?? '',
     timezone: contact.timezone ?? '',
     tags: contact.tags.join(', '),
+    customFields: contact.customFields ?? {},
   };
 }
 

@@ -18,6 +18,7 @@ import { CreateDealDto } from '../deals/dto/create-deal.dto';
 import { ContactImportValidator } from './validators/contact-import.validator';
 import { CompanyImportValidator } from './validators/company-import.validator';
 import { DealImportValidator } from './validators/deal-import.validator';
+import { CustomFieldValidator } from '../custom-fields/validators/custom-field.validator';
 import { DataImportRepository } from './repositories/data-import.repository';
 import { parseCsv } from './utils/csv-parser.util';
 import { parseJson } from './utils/json-parser.util';
@@ -69,6 +70,7 @@ export class ImportService {
     private readonly contactValidator: ContactImportValidator,
     private readonly companyValidator: CompanyImportValidator,
     private readonly dealValidator: DealImportValidator,
+    private readonly customFieldValidator: CustomFieldValidator,
     private readonly dataImportRepository: DataImportRepository,
   ) {}
 
@@ -256,6 +258,51 @@ export class ImportService {
   }
 
   private async validateOne(
+    entityType: DataImportEntityType,
+    normalized: Record<string, unknown>,
+    organizationId: string,
+    dealDefaults?: DealImportDefaults,
+  ) {
+    const result = await this.validateEntityShape(
+      entityType,
+      normalized,
+      organizationId,
+      dealDefaults,
+    );
+    if (!result.isValid) return result;
+
+    // Sprint 17 (Custom Fields) integration: re-validates the row's
+    // `customFields` object against this Organization's live
+    // definitions BEFORE the row is ever reported "valid" in a preview
+    // — otherwise a dry-run could show a row as importable that would
+    // actually fail (inside the transaction) at execute time. `partial:
+    // false` because import always CREATES a new record, so the same
+    // required-field/default-filling rules `ContactsService.create`
+    // itself applies also apply here — see `CustomFieldValidator`'s
+    // doc comment.
+    const customFieldsResult =
+      await this.customFieldValidator.validateCustomFields(
+        organizationId,
+        entityType,
+        normalized.customFields as Record<string, unknown> | undefined,
+      );
+    if (!customFieldsResult.valid) {
+      return {
+        isValid: false,
+        instance: result.instance,
+        errors: customFieldsResult.errors,
+      };
+    }
+    // `ContactsService`/`CompaniesService`/`DealsService.create()`
+    // re-runs this exact validation at execute time (nothing about
+    // Contact/Company/Deal writes bypasses it) — replacing the instance's
+    // raw, string-typed `customFields` with the coerced values here just
+    // makes the PREVIEW response show correctly-typed data.
+    result.instance.customFields = customFieldsResult.values;
+    return result;
+  }
+
+  private async validateEntityShape(
     entityType: DataImportEntityType,
     normalized: Record<string, unknown>,
     organizationId: string,

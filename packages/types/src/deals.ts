@@ -60,6 +60,8 @@ export interface Deal {
   metadata: Record<string, unknown> | null;
   tags: string[];
   createdBy: { id: string; name: string };
+  // Custom Fields (Sprint 17) — see custom-fields.ts.
+  customFields: Record<string, unknown> | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -80,6 +82,7 @@ export interface CreateDealInput {
   priority?: DealPriority;
   metadata?: Record<string, unknown>;
   tags?: string[];
+  customFields?: Record<string, unknown>;
 }
 
 /** `pipelineId`/`stageId` excluded — a Deal's Pipeline is immutable

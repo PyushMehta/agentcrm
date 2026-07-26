@@ -25,6 +25,7 @@ function toFormValues(deal: Deal): Partial<DealFormValues> {
       : '',
     priority: deal.priority,
     tags: deal.tags.join(', '),
+    customFields: deal.customFields ?? {},
   };
 }
 

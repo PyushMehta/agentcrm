@@ -1,5 +1,13 @@
 import type { DataImportEntityType, FieldMappingDict } from '@agentcrm/types';
 
+// Sprint 17 (Custom Fields) integration: a mapping target of
+// "customFields.industryFocus" nests into a `customFields` object
+// rather than writing a flat `"customFields.industryFocus"` key — the
+// dotted-path convention the brief itself describes ("industryFocus" →
+// `customFields.industryFocus`). Only one dot level is ever meaningful
+// (custom field values are scalars, never nested objects).
+const CUSTOM_FIELD_TARGET_PREFIX = 'customFields.';
+
 /**
  * Applies a `FieldMapping` (`{"First Name": "firstName", ...}`) to one
  * parsed source row, producing a plain object keyed by CRM field names
@@ -16,7 +24,18 @@ export function mapFields(
   const mapped: Record<string, unknown> = {};
   for (const [sourceColumn, targetField] of Object.entries(mapping)) {
     if (!targetField) continue;
-    if (Object.prototype.hasOwnProperty.call(row, sourceColumn)) {
+    if (!Object.prototype.hasOwnProperty.call(row, sourceColumn)) continue;
+
+    if (targetField.startsWith(CUSTOM_FIELD_TARGET_PREFIX)) {
+      const customFieldName = targetField.slice(
+        CUSTOM_FIELD_TARGET_PREFIX.length,
+      );
+      if (!customFieldName) continue;
+      const customFields =
+        (mapped.customFields as Record<string, unknown> | undefined) ?? {};
+      customFields[customFieldName] = row[sourceColumn];
+      mapped.customFields = customFields;
+    } else {
       mapped[targetField] = row[sourceColumn];
     }
   }
@@ -68,6 +87,29 @@ export function normalizeRow(
 
   for (const [field, rawValue] of Object.entries(mappedRow)) {
     if (rawValue === undefined || rawValue === null) continue;
+
+    // Sprint 17: `customFields` is always an object here (built by
+    // `mapFields`, never a scalar) — apply the same "blank cell = not
+    // provided" trimming CSV values need at this one nesting level,
+    // then hand the whole object through untouched. Per-key type
+    // coercion (string "42" → number 42, etc.) happens later, in
+    // `CustomFieldValidator`, against each Organization's live field
+    // definitions — this function has no access to those.
+    if (field === 'customFields' && typeof rawValue === 'object') {
+      const trimmed: Record<string, unknown> = {};
+      for (const [key, subValue] of Object.entries(
+        rawValue as Record<string, unknown>,
+      )) {
+        if (subValue === undefined || subValue === null) continue;
+        const trimmedValue =
+          typeof subValue === 'string' ? subValue.trim() : subValue;
+        if (trimmedValue === '') continue;
+        trimmed[key] = trimmedValue;
+      }
+      if (Object.keys(trimmed).length > 0) normalized[field] = trimmed;
+      continue;
+    }
+
     const value = typeof rawValue === 'string' ? rawValue.trim() : rawValue;
     if (value === '') continue;
 

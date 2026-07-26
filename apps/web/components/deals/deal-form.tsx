@@ -15,6 +15,7 @@ import {
   listOrganizationMembers,
   listPipelines,
 } from '@/lib/api-client';
+import { cleanCustomFields } from '@/lib/clean-custom-fields';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -26,6 +27,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { DynamicCustomFields } from '@/components/custom-fields/dynamic-custom-fields';
 
 const PRIORITY_LABELS: Record<(typeof DEAL_PRIORITIES)[number], string> = {
   LOW: 'Low',
@@ -50,6 +52,7 @@ export interface DealFormValues {
   expectedCloseDate: string;
   priority: string;
   tags: string;
+  customFields: Record<string, unknown>;
 }
 
 const EMPTY_VALUES: DealFormValues = {
@@ -66,6 +69,7 @@ const EMPTY_VALUES: DealFormValues = {
   expectedCloseDate: '',
   priority: '',
   tags: '',
+  customFields: {},
 };
 
 function toCreateInput(values: DealFormValues): CreateDealInput {
@@ -92,6 +96,7 @@ function toCreateInput(values: DealFormValues): CreateDealInput {
       .split(',')
       .map((tag) => tag.trim())
       .filter(Boolean),
+    customFields: cleanCustomFields(values.customFields),
   };
 }
 
@@ -414,6 +419,13 @@ export function DealForm({
           onChange={(e) => set('description', e.target.value)}
         />
       </Field>
+
+      <DynamicCustomFields
+        accessToken={accessToken}
+        entityType="DEAL"
+        value={values.customFields}
+        onChange={(customFields) => set('customFields', customFields)}
+      />
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 

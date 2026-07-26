@@ -89,4 +89,9 @@ export class CreateDealDto {
   @IsString({ each: true })
   @MaxLength(50, { each: true })
   tags?: string[];
+
+  // Sprint 17 — see CreateContactDto's identical comment.
+  @IsOptional()
+  @IsObject()
+  customFields?: Record<string, unknown>;
 }

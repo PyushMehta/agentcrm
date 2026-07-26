@@ -25,6 +25,7 @@ import { EmailDraftContent } from '@/components/ai/email-draft-content';
 import { EmailHistoryCard } from '@/components/email/email-history-card';
 import { LeadScoringCard } from '@/components/leads/lead-scoring-card';
 import { ConvertLeadModal } from '@/components/leads/convert-lead-modal';
+import { CustomFieldsDisplay } from '@/components/custom-fields/custom-fields-display';
 import { Mail } from 'lucide-react';
 
 export default function ViewContactPage({
@@ -149,6 +150,14 @@ export default function ViewContactPage({
                 </CardContent>
               )}
             </Card>
+
+            {session && (
+              <CustomFieldsDisplay
+                accessToken={session.accessToken}
+                entityType="CONTACT"
+                customFields={contact.customFields}
+              />
+            )}
 
             {session && contact.status === 'LEAD' && (
               <LeadScoringCard

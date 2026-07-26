@@ -22,3 +22,4 @@ export * from './email';
 export * from './notifications';
 export * from './leads';
 export * from './import-export';
+export * from './custom-fields';
