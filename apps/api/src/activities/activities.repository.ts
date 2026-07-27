@@ -282,4 +282,47 @@ export class ActivitiesRepository {
       data: { deletedAt: new Date() },
     });
   }
+
+  /** Sprint 18 (Duplicate Detection & Merge) — bulk-repoints every
+   * Activity's `contactId`/`companyId`/`dealId` (whichever matches
+   * `entityType`) from the record being merged away to the one it's
+   * merged into. */
+  async reassignReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY' | 'DEAL',
+    sourceId: string,
+    targetId: string,
+    client: PrismaTransactionClient = this.prisma,
+  ): Promise<number> {
+    const column =
+      entityType === 'CONTACT'
+        ? 'contactId'
+        : entityType === 'COMPANY'
+          ? 'companyId'
+          : 'dealId';
+    const result = await client.activity.updateMany({
+      where: { organizationId, [column]: sourceId },
+      data: { [column]: targetId },
+    });
+    return result.count;
+  }
+
+  /** Sprint 18 — the read-only count behind a merge preview's
+   * "N Activities affected." Same WHERE shape as `reassignReferences`,
+   * `count()` instead of `updateMany()`. */
+  countReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY' | 'DEAL',
+    sourceId: string,
+  ): Promise<number> {
+    const column =
+      entityType === 'CONTACT'
+        ? 'contactId'
+        : entityType === 'COMPANY'
+          ? 'companyId'
+          : 'dealId';
+    return this.prisma.activity.count({
+      where: { organizationId, [column]: sourceId },
+    });
+  }
 }

@@ -2,7 +2,7 @@
 
 An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 
-> **Status:** Sprint 17 — Custom Fields & Objects. Multi-tenant auth
+> **Status:** Sprint 18 — Duplicate Detection & Merge. Multi-tenant auth
 > (Sprint 1), Contacts CRUD (Sprint 2), Companies CRUD (Sprint 3),
 > Activities & Timeline (Sprint 4), a full sales pipeline with Kanban
 > board (Sprint 5), the AI provider/prompt/tool architecture (Sprint 6),
@@ -14,22 +14,24 @@ An AI-native CRM Starter Kit with LLM orchestration, RAG, and AI tools.
 > an in-app notification system reacting to 16 events across every
 > module (Sprint 14), lead scoring and conversion tracking with no new
 > Leads table (Sprint 15), transactional CSV/JSON import with reusable
-> field mappings plus CSV/JSON export (Sprint 16), and now
-> Organization-defined custom fields on Contacts, Companies, and Deals —
-> the primary enabler for fork customization without code changes.
-> Field values live in one JSONB `customFields` column per entity (no
-> per-field Prisma migration); field DEFINITIONS (type, constraints,
-> required) are Organization-scoped rows validated at request time with
-> a runtime-built Zod schema — the one place in this codebase Zod is
-> used, since a definition's shape isn't knowable until it's read from
-> the database. An Admin defines a field via
-> `/admin/settings/custom-fields` and it appears on the real
-> Contact/Company/Deal forms and detail pages on the very next page
-> load, no deploy involved. **Still no agent memory, multi-tool
-> planning, background jobs, WebSockets, real streaming, AI-generated
-> email replies, custom-field search/filter, or Custom Objects** — see
-> [Custom Fields](#custom-fields) below and [`docs/`](docs/) for product
-> and architecture documentation, starting with
+> field mappings plus CSV/JSON export (Sprint 16), Organization-defined
+> custom fields on Contacts, Companies, and Deals (Sprint 17), and now
+> AI-assisted duplicate detection and safe, transactional merging.
+> Two Contacts/Companies/Deals are scored 0-100 by a real AI call, with
+> an always-available, conservative rule-based fallback (exact email/
+> phone match, Levenshtein name similarity) that doubles as the
+> pre-filter keeping AI-scoring cost bounded on a scan. A merge runs
+> inside one database transaction — every Activity/Deal/Email/
+> Notification reference is reassigned, the source record is
+> soft-deleted, and the whole outcome is permanently logged to
+> `MergeHistory`; there is no undo, by design. **Still no agent memory,
+> multi-tool planning, background jobs, WebSockets, real streaming,
+> AI-generated email replies, custom-field search/filter, Custom
+> Objects, or duplicate detection for anything beyond Contacts/
+> Companies/Deals** — see
+> [Duplicate Detection & Merge](#duplicate-detection--merge) below and
+> [`docs/`](docs/) for product and architecture documentation, starting
+> with
 > [`docs/01_PRD.md`](docs/01_PRD.md).
 
 ## Stack
@@ -4064,6 +4066,370 @@ getActiveDefinitions`), not one per exported row, to build the
   names use the stable `name`, never the editable `label`, so a
   re-import of an exported file maps straight back onto the same field.
 
+## Duplicate Detection & Merge
+
+Sprint 18. Helps consolidate duplicate Contacts, Companies, and Deals
+without losing data or breaking relationships — AI-scored by default,
+with an always-available rule-based fallback.
+
+### Scope boundary
+
+**Detection is entirely read-only** — `POST /duplicate-detection/scan`
+and `.../score-pair` never write anything; **merge is the one write
+path**, and it's transactional and permanent (no undo — see
+Architectural decisions). **No custom-field-reference reassignment** —
+Sprint 17's `CustomFieldType` enum has no relation/lookup type, so no
+custom field anywhere in this codebase can hold a foreign-key reference
+to another Contact/Company/Deal; there is nothing for a merge to fix up
+here (see "What doesn't get reassigned, and why" below). **No Workflow
+reassignment** — a `Workflow` never stores a specific `contactId`/
+`companyId`/`dealId`; it reacts to events at request time against
+`conditions: Json` (field/value rules), so there's no durable per-record
+reference to repoint either. **No new permission** — merge uses the
+same `contact:write`/`company:write`/`deal:write` every other CRM write
+in this app already relies on.
+
+### Architecture
+
+```
+POST /duplicate-detection/scan?entityType=CONTACT&method=both&scoreThreshold=75
+        ▼
+DuplicateDetectionController ──► DuplicateDetectionService
+                                    │
+                                    ├─► fetch up to 200 candidate records
+                                    │     (ContactsService/CompaniesService/
+                                    │      DealsService.findAll — same
+                                    │      Organization-scoped, deletedAt:
+                                    │      null query every list page uses)
+                                    │
+                                    ├─► scoreWithRules(a, b) for EVERY pair
+                                    │     (free, synchronous — Levenshtein
+                                    │      name similarity + exact email/
+                                    │      phone match)
+                                    │
+                                    └─► scoreWithAi(a, b) for the top N
+                                          rule-matched candidates only,
+                                          scored CONCURRENTLY
+                                            └─► AiService.generateDuplicateScore
+                                                  (graceful degradation —
+                                                   see "AI unavailable")
+
+POST /merge/preview  { entityType, sourceId, targetId, mergeStrategy? }
+        ▼
+MergeService.previewMerge()  — read-only: fieldsAffected diff + impact counts
+
+POST /merge/execute  (same body)
+        ▼
+MergeService.executeMerge()
+        └─► prisma.$transaction(async (tx) => {
+              1. reassign every cross-entity reference (Activity/Deal/
+                 EmailMessage/Notification/Contact.companyId — via each
+                 owning Service, extended with an optional `client`)
+              2. soft-delete SOURCE
+              3. write the merge's winning field values onto TARGET
+                 (via ContactsService/CompaniesService/DealsService.update())
+              4. write the MergeHistory audit row
+            })
+```
+
+### Duplicate detection flow
+
+1. **Candidate fetch** — up to 200 of an Organization's most recent
+   records for the requested entity type (or, for a "Check for
+   duplicates" scan scoped to one record via `recordId`, that one
+   record against everyone else).
+2. **Rule-based pre-filter, always** — `scoreWithRules` runs for every
+   candidate pair, synchronously, in memory: exact (case-insensitive)
+   email match (95), exact phone match (70), fuzzy name similarity via
+   Levenshtein distance (up to 50, only above an 82%-similarity floor),
+   plus a same-company bonus (+10) when a name match already fired. Only
+   pairs that score above 0 here become real candidates — see
+   Architectural decisions for why this exists even when AI scoring is
+   requested.
+3. **AI augmentation, bounded** — the top 10 rule-matched candidates
+   (by rules score) are scored by `AiService.generateDuplicateScore`,
+   concurrently. Verified live against a real local Ollama model (see
+   Performance considerations) — every AI response includes a real
+   `score`/`reasoning`/`matchedFields`, not a stub.
+4. **Combine, filter, sort** — `combinedScore = max(aiScore ?? 0,
+rulesScore)` for every candidate; pairs below `scoreThreshold`
+   (default 75, configurable via `PATCH /duplicate-detection/rules`,
+   per entity type) are dropped; the rest are sorted by score and
+   paginated (20 per page).
+
+### Merge flow
+
+1. **Preview** (`POST /merge/preview`) — fetches source and target,
+   computes `fieldsAffected` (every field that actually differs, each
+   with `{source, target, winner}` — default winner is `target`, per
+   the brief's own "if not specified, default to target"), a
+   client-previewable `mergedRecord`, and `relatedRecordsImpact` (real
+   counts: how many Activities/Deals/EmailMessages/Notifications
+   reference the source record). Writes nothing.
+2. **Field selection** — the frontend's `MergePreviewModal` lets a user
+   flip any field's winner, and choose a strategy for `tags`
+   (`union`/`source`/`target`, default `union` — never silently drops
+   either side's tags) and `customFields`
+   (`merge`/`source`/`target`, default `merge` — combine, target wins
+   ties, the brief's own literal wording) — recomputed entirely
+   client-side (both raw values are already in the preview response),
+   no extra round trip per toggle.
+3. **Execute** (`POST /merge/execute`, same body plus the final
+   `mergeStrategy`) — one `prisma.$transaction()`:
+   1. Reassign every cross-entity reference (see the API summary's file
+      list below).
+   2. Soft-delete SOURCE.
+   3. Write the winning field values onto TARGET, through the exact
+      same `ContactsService`/`CompaniesService`/`DealsService.update()`
+      the REST API itself uses.
+   4. Write one `MergeHistory` audit row.
+
+   Steps 2 and 3 are ordered deliberately — see Architectural decisions.
+
+4. **Audit** (`GET /merge/history`, `GET /merge/history/:id`) — every
+   merge, success or failure, is permanently recorded.
+
+### API summary
+
+| Method | Route                             | Notes                                                                                               |
+| ------ | --------------------------------- | --------------------------------------------------------------------------------------------------- |
+| POST   | `/duplicate-detection/scan`       | Query params (`entityType`, `scoreThreshold?`, `method?`, `recordId?`, `page`, `limit`); read-only. |
+| POST   | `/duplicate-detection/score-pair` | Score two specific records; read-only.                                                              |
+| GET    | `/duplicate-detection/rules`      | Per-`entityType` threshold/method config.                                                           |
+| PATCH  | `/duplicate-detection/rules`      | Updates one entity type's config.                                                                   |
+| POST   | `/merge/preview`                  | Dry-run; shows `fieldsAffected` + impact counts.                                                    |
+| POST   | `/merge/execute`                  | Transactional; writes a `MergeHistory` row either way.                                              |
+| GET    | `/merge/history`                  | Paginated audit trail, optional `entityType` filter.                                                |
+| GET    | `/merge/history/:id`              | Full detail — `fieldsKept`, `error` (if `FAILED`).                                                  |
+
+What actually gets reassigned on merge, by entity type:
+
+| Merging | Reassigned                                                                                                                                                             |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CONTACT | `Activity.contactId`, `Deal.primaryContactId`, `EmailMessage.contactId`, `Notification.entityId` (where `entityType: 'contact'`), tags (union), `customFields` (merge) |
+| COMPANY | All of the above shape for `companyId` columns, plus `Contact.companyId` (every Contact at the merged-away Company moves to the surviving one)                         |
+| DEAL    | `Activity.dealId`, `Notification.entityId` (where `entityType: 'deal'`) — nothing else in this schema holds a Deal foreign key                                         |
+
+### Frontend overview
+
+- **`DuplicateScannerModal`** — entity type / threshold / method
+  controls, a "Scan" button, and a results list (score badge,
+  reasoning, matched-field chips, "Review merge" → opens
+  `MergePreviewModal`). When opened from a Contact/Company/Deal detail
+  page's new "Check for duplicates" button, the entity type is fixed
+  and every scan is scoped to that one record via `recordId`.
+- **`MergePreviewModal`** — side-by-side source/target field values,
+  click-to-toggle winner per field, strategy pickers for tags/custom
+  fields, live impact-count badges, and an explicit "this is permanent"
+  notice before the "Confirm merge" button.
+- **`MergeHistoryTable`** — the audit trail, click a row to expand
+  `fieldsKept`/`error` inline (no separate detail fetch needed on
+  click — kept lean by re-using the already-fetched list row, same
+  pattern as Sprint 16's `ImportHistoryTable`).
+- **`/admin/duplicates`** — the general, not-scoped-to-one-record entry
+  point (entity-type tabs + a "Scan for duplicates" button + the merge
+  history table), same hand-rolled tab-bar pattern Sprint 16/17
+  established.
+
+### Architectural decisions
+
+- **Why merge is immutable, not reversible** — once source is
+  soft-deleted and every reference reassigned inside one transaction,
+  there's no natural "undo" that wouldn't itself risk a second,
+  different inconsistency (e.g. an Activity reassigned back to a
+  Contact a user has since edited under its new identity).
+  `MergeHistory`'s `fieldsKept` (every field's source/target/winner) is
+  the recovery mechanism — a human can always manually reconstruct what
+  changed from the audit row — rather than a reversible operation this
+  codebase would have to guarantee stays correct indefinitely.
+- **Why source is soft-deleted before target is updated, not after** —
+  a real, subtle correctness issue caught by actually reasoning through
+  the code (not just running it): if the merge strategy picks SOURCE's
+  email/domain as the winning value for TARGET, `ContactsService.
+update`/`CompaniesService.update`'s own dedup check
+  (`assertEmailAvailable`/`assertDomainAvailable`, both already
+  `deletedAt: null`-scoped) would otherwise see SOURCE itself still
+  holding that exact value and falsely reject the merge as a conflict
+  with a record that's about to disappear anyway. Soft-deleting source
+  FIRST removes it from that check's search space before target's write
+  ever runs — verified live by executing a merge where the winning
+  email came from source.
+- **Why rule-based matching matters even with AI configured** — it's
+  not just the brief's stated fallback; it's the mechanism that makes
+  AI scoring computationally possible at all. Rule-based scoring is
+  free and runs for every one of the O(n²) candidate pairs a scan
+  produces; only pairs it flags at all (rulesScore > 0) are ever
+  eligible for an AI call. Without this pre-filter, a 200-record scan
+  (≈20,000 pairs) would need 20,000 AI calls.
+- **Why `combinedScore = max(aiScore ?? 0, rulesScore)`, always** — a
+  real rule-based signal (e.g. an exact email match) is never
+  suppressed just because AI scored the same pair lower, timed out, or
+  wasn't configured. This single design choice is also what makes "AI
+  unavailable → automatic rule-based fallback" true without any
+  special-casing anywhere in the code: the rules score was already
+  computed before AI was ever attempted.
+- **Why conservative weights (email alone clears the default
+  threshold; a lone name or phone match doesn't)** — the brief's own
+  "better to miss a duplicate than merge wrong records." An exact email
+  match (95) clears the default 75-point threshold by itself, matching
+  the brief's stated rule-based default ("exact email match only"); a
+  lone fuzzy-name match (up to 50) or lone phone match (70) does not —
+  verified live: "Jon Doe" vs "John Doe" (92% name similarity, no other
+  signal) scored 46, correctly below the default threshold.
+- **One generic `MergeStrategy.fields: Record<string, 'source' |
+'target'>`, not a bespoke interface per entity type** — the brief's
+  own illustrative `MergeStrategy` example is per-field
+  (`firstName: 'source' | 'target'`, etc.); Contact/Company/Deal have
+  different field sets, so a literal per-entity-type interface would
+  triple this surface for no behavioral difference. The field NAME is
+  already the natural key.
+- **What doesn't get reassigned, and why** — the brief names three
+  Contact relationships this sprint deliberately does NOT touch, each
+  for a concrete schema reason, not an oversight: `Activity.
+createdById` and `ActivityMention.userId` both reference the CRM
+  **User** who logged/was tagged on the Activity, never the Contact
+  being merged; a Workflow's `conditions` are field/value rules
+  evaluated against a live event payload, not a stored reference to
+  any specific record; and no `CustomFieldType` in this codebase is a
+  relation/lookup type, so no custom field anywhere can hold a live
+  foreign-key reference to another Contact/Company/Deal in the first
+  place.
+
+### Performance considerations
+
+- **Scan is bounded to 200 candidate records** — an O(n²) in-memory
+  comparison over a few hundred records is fast; unbounded, it isn't.
+  See `DuplicateDetectionService`'s own `MAX_SCAN_CANDIDATES` comment.
+- **AI scoring is capped AND concurrent** — only the top 10
+  rule-matched candidates per scan are ever sent to the model
+  (`MAX_AI_SCORED_PAIRS`), scored via `Promise.all`, not one-at-a-time.
+  **A real bug found and fixed through this sprint's own verification**:
+  the first implementation scored candidates sequentially; against the
+  real local Ollama model configured in this environment (20-38 seconds
+  per call, observed live), a `method=both` scan with the original cap
+  of 20 could take several minutes and exceed reasonable request
+  timeouts. Fixed by (1) scoring concurrently and (2) lowering the
+  default cap to 10 — re-verified live with a real timed scan
+  completing in ~28s for the common "check one record" case.
+- **No N+1 queries in merge** — every cross-entity reassignment is one
+  `updateMany()` per table, not one query per affected row.
+- **`MergeHistory` indexes** — `(organizationId, entityType,
+createdAt)` backs the history list's default query shape;
+  `(organizationId, sourceId, targetId)` backs "was this specific pair
+  ever merged."
+
+### Security considerations
+
+- **Full Organization scoping** — every record fetch, count, and
+  reassignment is scoped by `organizationId`; verified live with a
+  second registered Organization (a cross-org merge preview 404s on
+  the very first record fetch — `404`, never `403`).
+- **`sourceId === targetId` is rejected** — a `400`, before any
+  transaction opens.
+- **A soft-deleted (already-merged) source is a `404` if merged
+  again** — `fetchOne`'s underlying `findOne` already excludes
+  `deletedAt: null`, so double-merging a record is structurally
+  impossible, not just discouraged.
+- **Not role-gated** — same reasoning as Sprint 17's Custom Fields for
+  an identical brief wording ("(Admin only)"): every seeded Role
+  already carries `contact:write`/`company:write`/`deal:write`, and no
+  route in this app enforces a Role/Permission decorator, so a merge
+  gate here would make this feature _more_ restrictive than every
+  other CRM write without the brief actually asking for that.
+- **Audit trail is append-only** — `MergeHistory` has no `UPDATE`/
+  `DELETE` path anywhere in this codebase; it's write-once, matching
+  Sprint 16's `DataImport`.
+
+### Interview questions
+
+- **Why merge is immutable, not reversible.** See Architectural
+  decisions — no natural undo that wouldn't risk a new inconsistency;
+  `MergeHistory` is the recovery mechanism, not a reversible operation.
+- **How relationships are updated within one transaction.** Each
+  owning Service (`ActivitiesService`/`DealsService`/`EmailService`/
+  `NotificationsService`/`ContactsService`) gained a narrow
+  `reassignEntityReferences`/`reassignCompanyReferences` method
+  accepting the shared transaction client, called from `MergeService`
+  before the source record is soft-deleted — all inside one
+  `prisma.$transaction()`.
+- **Why rule-based matching matters when AI is unavailable — and even
+  when it's available.** It's the brief's stated fallback AND the
+  free pre-filter that makes bounded, affordable AI scoring possible at
+  all — see Architectural decisions.
+- **How Levenshtein distance is used for fuzzy name matching.** A
+  standard O(n·m) edit-distance table (`similarity-score.util.ts`),
+  normalized to a 0-1 ratio and required to clear an 82% similarity
+  floor before it counts as a signal at all — see the live "Jon Doe"
+  vs "John Doe" test (92% similar, scored 46).
+- **What happens to the source record after merge.** Soft-delete
+  (`deletedAt` set), never a hard delete — consistent with every other
+  entity in this codebase; it becomes invisible to every normal query
+  but its id remains a valid, permanent reference inside the
+  `MergeHistory` audit row.
+- **How custom fields are merged.** Three explicit strategies —
+  `source`/`target`/`merge` (default), where `merge` combines both
+  objects with target's keys winning any tie — see
+  `mergeCustomFieldValues` (field-merge-strategy.util.ts).
+- **Why soft-deleted records are excluded from duplicate detection.**
+  Every candidate fetch reuses the exact same `findAll`/`findOne` calls
+  every list/detail page already uses, all of which filter
+  `deletedAt: null` — there's no separate "exclude deleted" step to
+  forget.
+- **How the audit trail enables recovery if needed.** `MergeHistory.
+fieldsKept` records every field's source value, target value, and
+  which one won — enough for a human to manually reconstruct and
+  re-enter any data a merge discarded, without the system itself
+  promising a safe automated undo it can't actually guarantee.
+
+### Verification report
+
+Every checklist item verified against real data, not mocked:
+
+- Rule-based scan found a real exact-email duplicate pair (two Contacts
+  differing only in email casing, which Postgres's case-SENSITIVE
+  unique constraint had itself allowed to coexist) at score 95.
+- The same pair scored via the real, locally-configured Ollama model
+  (`qwen3:4b`) returned a genuine AI score (90) and multi-sentence
+  reasoning — not a stub; `combinedScore` correctly took the higher of
+  the two (95, from rules).
+- Fuzzy name matching verified live: "Jon DoeTest2" vs "John DoeTest2"
+  scored 46 (92% similarity) — correctly below the default 75
+  threshold, and correctly surfaced when the threshold was lowered,
+  proving both the conservative default AND the underlying detection
+  actually work.
+- Preview showed accurate `fieldsAffected` (first/last name, email,
+  phone all correctly diffed) and accurate `relatedRecordsImpact`
+  counts (a real Activity + a real Notification on the source record,
+  counted correctly before the merge ever ran).
+- Executed a real merge with a custom strategy (kept source's phone
+  since target's was blank) → confirmed: source now `404`s (soft-
+  deleted), target has the merged phone number, target's own Timeline
+  now includes the reassigned Activity that used to belong to source,
+  and `GET /merge/history/:id` shows the exact real audit row
+  (`fieldsKept`, real `mergedBy` user, `SUCCESS`).
+- Created a Deal with `primaryContactId` pointing at a soon-to-be-
+  merged Contact → after the merge, `GET /deals/:id` confirmed
+  `primaryContactId` now points at the surviving target Contact.
+- `sourceId === targetId` → `400`, before any transaction opens.
+- Re-merging an already-merged (soft-deleted) source → `404`.
+- Tenant isolation: a second registered Organization got a `404` (not
+  `403`) previewing a merge using another Organization's real Contact
+  IDs.
+- `GET`/`PATCH /duplicate-detection/rules` confirmed to persist
+  per-entity-type independently (changing CONTACT's threshold to 90
+  left COMPANY's default of 75 untouched).
+- **Real bug found and fixed via live testing**: the original
+  sequential AI-scoring implementation could make a `method=both` scan
+  take several minutes against a genuinely slow local model — see
+  Performance considerations for the concurrency fix and re-verification.
+- Verified the frontend end-to-end via Playwright: `/admin/duplicates`
+  loads with a real merge-history row, a rules-only scan surfaces a
+  real result with a score badge, and clicking "Review merge" opens a
+  working `MergePreviewModal` showing real impact counts and the
+  "permanent" notice — zero page errors.
+- `pnpm build` / `pnpm lint` / `pnpm exec tsc --noEmit` all pass clean,
+  repo-wide, for every app and package.
+
 ## Frontend pages
 
 All under `apps/web/app/`, all requiring a logged-in session except
@@ -4106,6 +4472,7 @@ All under `apps/web/app/`, all requiring a logged-in session except
 | `/leads`                        | Contacts with `status: LEAD` — search, source/score-range filters, sortable score-color-coded table, checkbox bulk convert (Sprint 15).                                                                                                               |
 | `/admin/import-export`          | Four hand-rolled tabs — Import (5-step wizard: upload → map → preview → confirm), Export (entity/format/filter panel with real file download), History (audit trail, expandable errors), Field Mappings (list/delete + raw-JSON create) (Sprint 16).  |
 | `/admin/settings/custom-fields` | Three hand-rolled tabs (CONTACT/COMPANY/DEAL) — table of active field definitions per tab, plus a create form with constraint inputs shown conditionally by field type (Sprint 17).                                                                   |
+| `/admin/duplicates`             | Entity-type tabs, a "Scan for duplicates" button opening the scanner modal, and the merge-history audit table (Sprint 18).                                                                                                                            |
 
 `/contacts/[id]`, `/companies/[id]`, and (Sprint 5) `/deals/[id]` each
 embed a **Timeline section**
@@ -4128,6 +4495,12 @@ than five near-identical copies. See "Design choices" below.
 AI Summary card — the same reusable component that powers the
 full-width query panel on `/knowledge-base`, just rendered with
 `compact` set.
+
+(Sprint 18) `/contacts/[id]`, `/companies/[id]`, and `/deals/[id]` each
+also gained a **"Check for duplicates" quick action**, opening the same
+`DuplicateScannerModal` the general `/admin/duplicates` page uses, pre-
+scoped to that one record via `recordId` — see "Duplicate Detection &
+Merge §Frontend overview."
 
 **Design choices worth calling out (Activities, Sprint 4):**
 
@@ -4372,7 +4745,8 @@ agentcrm/
 │   │   │                   notifications/ (Sprint 14),
 │   │   │                   leads/ (Sprint 15),
 │   │   │                   admin/import-export/ (Sprint 16),
-│   │   │                   admin/settings/custom-fields/ (Sprint 17)
+│   │   │                   admin/settings/custom-fields/ (Sprint 17),
+│   │   │                   admin/duplicates/ (Sprint 18)
 │   │   ├── components/    app-shell.tsx, data-table.tsx, pagination-controls.tsx,
 │   │   │                    contacts/contact-form.tsx, companies/company-form.tsx,
 │   │   │                    activities/ (activity-card, activity-form, activity-icon,
@@ -4399,6 +4773,9 @@ agentcrm/
 │   │   │                      custom-fields-display.tsx — read-only detail-page
 │   │   │                      view, custom-field-form.tsx, custom-fields-table.tsx —
 │   │   │                      Sprint 17),
+│   │   │                    duplicates/ (duplicate-scanner-modal.tsx,
+│   │   │                      merge-preview-modal.tsx, merge-history-table.tsx —
+│   │   │                      Sprint 18),
 │   │   │                    ui/ (+ switch.tsx — Sprint 10; dialog.tsx — Sprint 13)
 │   │   └── lib/            api-client.ts, auth-context.tsx, format.ts (relative-time/
 │   │                         date-grouping/currency-formatting helpers),
@@ -4408,7 +4785,9 @@ agentcrm/
 │   │                         (Sprint 16 — UI-population helpers only, never a
 │   │                         validation source; see README),
 │   │                         clean-custom-fields.ts (Sprint 17 — strips blank
-│   │                         values before submit; see README)
+│   │                         values before submit; see README),
+│   │                         merge-record-display.ts (Sprint 18 — one-line
+│   │                         display name per entity type; see README)
 │   └── api/             NestJS backend
 │       └── src/
 │           ├── auth/          Register/login/refresh/logout/me, guards, JWT strategy
@@ -4432,12 +4811,14 @@ agentcrm/
 │           │                            real — talks to Ollama), model-router/, errors/
 │           │                            (AiProviderError), utils/ (text-clamp +
 │           │                            parseAiSummaryContent/parseAiRecommendationContent/
-│           │                            parseAiEmailContent/parseAiLeadScoreContent),
-│           │                            prompts/ (registry + builder + 13 templates, 11
+│           │                            parseAiEmailContent/parseAiLeadScoreContent/
+│           │                            parseAiDuplicateScoreContent),
+│           │                            prompts/ (registry + builder + 14 templates, 11
 │           │                            structured-JSON; deal-context-template.ts —
 │           │                            shared block reused by 4 Sprint 8 templates;
 │           │                            chat-answer/tool-decision/tool-response —
-│           │                            Sprints 11-12; lead-scoring — Sprint 15),
+│           │                            Sprints 11-12; lead-scoring — Sprint 15;
+│           │                            duplicate-scorer — Sprint 18),
 │           │                            tools/ (registry + 9 declarative definitions —
 │           │                            8 from Sprint 6, get_pipeline added Sprint 12 —
 │           │                            executed for the first time by
@@ -4446,8 +4827,9 @@ agentcrm/
 │           │                            AiService.generateSummary/generateRecommendation/
 │           │                            generateEmailDraft/generateRagAnswer/
 │           │                            generateChatAnswer/generateToolDecision/
-│           │                            generateToolResponse/generateLeadScore (share
-│           │                            one private generateStructured<T> helper)
+│           │                            generateToolResponse/generateLeadScore/
+│           │                            generateDuplicateScore (share one private
+│           │                            generateStructured<T> helper)
 │           ├── ai-summary/              AI Summaries — Sprint 7. ContactSummaryService/
 │           │                            CompanySummaryService/DealSummaryService/
 │           │                            PipelineSummaryService/ActivitySummaryService
@@ -4566,6 +4948,28 @@ agentcrm/
 │           │                            repositories/custom-fields.repository.ts,
 │           │                            dto/, CustomFieldsController (6 routes under
 │           │                            /admin, no permission decorator — see README)
+│           ├── duplicate-detection/       Duplicate Detection & Merge — Sprint 18.
+│           │                            duplicate-detection.service.ts (scan/score —
+│           │                            rule-based pre-filter always runs, AI augments
+│           │                            only the top rule-matched candidates,
+│           │                            concurrently), merge.service.ts (preview +
+│           │                            transactional execute — reassign refs →
+│           │                            soft-delete source → update target → audit
+│           │                            row, in that order, see README for why),
+│           │                            utils/ (rule-based-matcher — Levenshtein name
+│           │                            similarity + exact email/phone match,
+│           │                            record-adapter, field-merge-strategy),
+│           │                            repositories/merge-history.repository.ts,
+│           │                            dto/, DuplicateDetectionController (8 routes,
+│           │                            no permission decorator — see README).
+│           │                            ContactsService/CompaniesService/DealsService/
+│           │                            ActivitiesService/EmailService/
+│           │                            NotificationsService each gained a narrow
+│           │                            `reassignEntityReferences`/
+│           │                            `reassignCompanyReferences`/
+│           │                            `countEntityReferences` method for this
+│           │                            sprint (Email/Notifications also gained
+│           │                            their first-ever module export)
 │           ├── prisma/            PrismaService/PrismaModule
 │           ├── health/             GET /health (public)
 │           └── config/              Environment validation (incl. AI_*/OLLAMA_BASE_URL,
@@ -4592,12 +4996,16 @@ agentcrm/
 │   │                       (Sprint 16),
 │   │                       CustomField/CreateCustomFieldInput/
 │   │                       UpdateCustomFieldInput/CustomFieldsCatalog (Sprint 17),
+│   │                       DuplicateMatch/MergeStrategy/MergePreviewResult/
+│   │                       MergeExecuteResult/MergeHistoryRecord/
+│   │                       DuplicateDetectionRules (Sprint 18),
 │   │                       pagination, etc.) — has a real build step; see note below
 │   └── ui/                Placeholder for a shared component library
 ├── prisma/
-│   ├── schema.prisma       Organization, User, Membership, Role, Permission,
-│   │                        RolePermission, RefreshToken, Contact (leadScore/
-│   │                        convertedAt — Sprint 15; customFields — Sprint 17), Tag,
+│   ├── schema.prisma       Organization (duplicateDetectionRules — Sprint 18), User,
+│   │                        Membership, Role, Permission, RolePermission,
+│   │                        RefreshToken, Contact (leadScore/convertedAt — Sprint 15;
+│   │                        customFields — Sprint 17), Tag,
 │   │                        ContactTag, Company (customFields — Sprint 17),
 │   │                        CompanyTag, CompanyTagAssignment, Activity,
 │   │                        ActivityAttachment, ActivityMention, Pipeline,
@@ -4611,10 +5019,12 @@ agentcrm/
 │   │                        brief's suggested cuid(), see README §Architectural
 │   │                        decisions), CustomField, CustomObject (Sprint 17 —
 │   │                        CustomObject declared but not wired to anything, see
-│   │                        README's Scope boundary)
+│   │                        README's Scope boundary), MergeHistory (Sprint 18 —
+│   │                        uuid PKs, no `sourceId`/`targetId` foreign key — see
+│   │                        that model's own comment)
 │   ├── seed.ts               Seeds OWNER/ADMIN/MEMBER roles + permissions (org-management
 │   │                            + ten CRM resource keys granted to every role — Sprint 12;
-│   │                            no new permission for Sprint 13, 14, 15, 16, or 17 — see README)
+│   │                            no new permission for Sprint 13-18 — see README)
 │   └── migrations/
 ├── docker/
 │   └── postgres/init/       Runs once against an empty Postgres data dir
@@ -4658,7 +5068,7 @@ Run from the repo root:
   files before every commit ([`.husky/pre-commit`](.husky/pre-commit)).
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs
   install → lint → typecheck on every push and pull request against `main`.
-- No automated tests yet (explicitly out of scope through Sprint 17) — the
+- No automated tests yet (explicitly out of scope through Sprint 18) — the
   layered architecture (Controller → Service → Repository, everything
   injected) is structured so unit tests can mock each layer's
   dependencies when they're added.

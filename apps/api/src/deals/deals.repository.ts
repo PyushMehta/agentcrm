@@ -282,4 +282,41 @@ export class DealsRepository {
       data: { deletedAt: new Date() },
     });
   }
+
+  /** Sprint 18 (Duplicate Detection & Merge) — bulk-repoints every
+   * Deal's `primaryContactId` (Contact merge) or `companyId` (Company
+   * merge) from the record being merged away to the one it's merged
+   * into. */
+  async reassignReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY',
+    sourceId: string,
+    targetId: string,
+    client: PrismaTransactionClient = this.prisma,
+  ): Promise<number> {
+    const where: Prisma.DealWhereInput =
+      entityType === 'CONTACT'
+        ? { organizationId, primaryContactId: sourceId }
+        : { organizationId, companyId: sourceId };
+    const data: Prisma.DealUncheckedUpdateManyInput =
+      entityType === 'CONTACT'
+        ? { primaryContactId: targetId }
+        : { companyId: targetId };
+    const result = await client.deal.updateMany({ where, data });
+    return result.count;
+  }
+
+  /** Sprint 18 — the read-only count behind a merge preview's "N
+   * Deals affected." */
+  countReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY',
+    sourceId: string,
+  ): Promise<number> {
+    const where: Prisma.DealWhereInput =
+      entityType === 'CONTACT'
+        ? { organizationId, primaryContactId: sourceId }
+        : { organizationId, companyId: sourceId };
+    return this.prisma.deal.count({ where });
+  }
 }

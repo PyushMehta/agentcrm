@@ -1,5 +1,6 @@
 import { Injectable, Logger, NotImplementedException } from '@nestjs/common';
 import type {
+  AiDuplicateScoreResponse,
   AiEmailDraftResponse,
   AiLeadScoreResponse,
   AiRecommendationResponse,
@@ -13,6 +14,7 @@ import { AiProviderError } from './errors/ai-provider.error';
 import { parseAiSummaryContent } from './utils/parse-ai-summary.util';
 import { parseAiRecommendationContent } from './utils/parse-ai-recommendation.util';
 import { parseAiLeadScoreContent } from './utils/parse-ai-lead-score.util';
+import { parseAiDuplicateScoreContent } from './utils/parse-ai-duplicate-score.util';
 import { parseAiEmailContent } from './utils/parse-ai-email.util';
 import {
   parseAiRagAnswerContent,
@@ -314,6 +316,32 @@ export class AiService {
       'lead score',
       parseAiLeadScoreContent,
       'Lead scoring unavailable.',
+    );
+  }
+
+  /**
+   * `{score, reasoning, matchedFields}` shape (Sprint 18 — Duplicate
+   * Detection & Merge). Same contract as `generateLeadScore` — a
+   * single structured assessment of two records, never persisted by
+   * this method itself. `DuplicateDetectionService` calls this for the
+   * AI-scoring path and falls back to `scoreWithRules` (a pure,
+   * always-available in-process function — no AiService involvement at
+   * all) whenever this returns `status: 'unavailable'`, so a duplicate
+   * scan never fails outright just because no AI provider is
+   * configured.
+   */
+  generateDuplicateScore(
+    templateId: string,
+    variables: Record<string, string>,
+    context: AiGenerationContext,
+  ): Promise<AiDuplicateScoreResponse> {
+    return this.generateStructured(
+      templateId,
+      variables,
+      context,
+      'duplicate score',
+      parseAiDuplicateScoreContent,
+      'Duplicate scoring unavailable.',
     );
   }
 

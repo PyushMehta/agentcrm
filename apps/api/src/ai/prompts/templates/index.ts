@@ -16,6 +16,7 @@ import { chatAnswerPromptTemplate } from './chat-answer.template';
 import { toolDecisionPromptTemplate } from './tool-decision.template';
 import { toolResponsePromptTemplate } from './tool-response.template';
 import { leadScoringPromptTemplate } from './lead-scoring.template';
+import { duplicateScorerPromptTemplate } from './duplicate-scorer.template';
 
 /**
  * Every built-in prompt template, registered into PromptRegistryService
@@ -47,4 +48,5 @@ export const ALL_PROMPT_TEMPLATES: PromptTemplate[] = [
   toolDecisionPromptTemplate,
   toolResponsePromptTemplate,
   leadScoringPromptTemplate,
+  duplicateScorerPromptTemplate,
 ];

@@ -26,6 +26,7 @@ import { EmailHistoryCard } from '@/components/email/email-history-card';
 import { LeadScoringCard } from '@/components/leads/lead-scoring-card';
 import { ConvertLeadModal } from '@/components/leads/convert-lead-modal';
 import { CustomFieldsDisplay } from '@/components/custom-fields/custom-fields-display';
+import { DuplicateScannerModal } from '@/components/duplicates/duplicate-scanner-modal';
 import { Mail } from 'lucide-react';
 
 export default function ViewContactPage({
@@ -39,6 +40,7 @@ export default function ViewContactPage({
   const [contact, setContact] = useState<Contact | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isConvertOpen, setIsConvertOpen] = useState(false);
+  const [isDuplicatesOpen, setIsDuplicatesOpen] = useState(false);
 
   useEffect(() => {
     if (!session) return;
@@ -105,6 +107,12 @@ export default function ViewContactPage({
                 <Link href={`/activities/new?contactId=${contact.id}`}>
                   <Button variant="outline">Log activity</Button>
                 </Link>
+                <Button
+                  variant="outline"
+                  onClick={() => setIsDuplicatesOpen(true)}
+                >
+                  Check for duplicates
+                </Button>
                 <Link href={`/contacts/${contact.id}/edit`}>
                   <Button variant="outline">Edit</Button>
                 </Link>
@@ -215,6 +223,16 @@ export default function ViewContactPage({
                 accessToken={session.accessToken}
                 lead={contact}
                 onConverted={refetchContact}
+              />
+            )}
+
+            {session && (
+              <DuplicateScannerModal
+                open={isDuplicatesOpen}
+                onOpenChange={setIsDuplicatesOpen}
+                accessToken={session.accessToken}
+                fixedEntityType="CONTACT"
+                recordId={contact.id}
               />
             )}
           </>

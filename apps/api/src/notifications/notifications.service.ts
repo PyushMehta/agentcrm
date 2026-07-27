@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import type { PrismaTransactionClient } from '../prisma/prisma.service';
 import {
   NotificationFilters,
   NotificationsRepository,
@@ -90,6 +91,43 @@ export class NotificationsService {
   ): Promise<void> {
     await this.assertOwned(id, organizationId, userId);
     await this.notificationsRepository.delete(id);
+  }
+
+  /** Used by MergeService (Sprint 18) — every Notification pointing at
+   * the record being merged away (via the polymorphic `entityType`/
+   * `entityId` pair — see schema.prisma's Notification comment) is
+   * repointed at the record it's merged into, for every User in the
+   * Organization. `entityType` is passed lowercase (`'contact'`/
+   * `'company'`/`'deal'`) to match `notification-formatter.util.ts`'s
+   * literal values — never the uppercase `MergeEntityType` enum. */
+  async reassignEntityReferences(
+    organizationId: string,
+    entityType: 'contact' | 'company' | 'deal',
+    sourceId: string,
+    targetId: string,
+    client: PrismaTransactionClient,
+  ): Promise<void> {
+    await this.notificationsRepository.reassignReferences(
+      organizationId,
+      entityType,
+      sourceId,
+      targetId,
+      client,
+    );
+  }
+
+  /** Used by MergeService (Sprint 18) for a merge preview's "N
+   * notifications affected" count. */
+  countEntityReferences(
+    organizationId: string,
+    entityType: 'contact' | 'company' | 'deal',
+    sourceId: string,
+  ): Promise<number> {
+    return this.notificationsRepository.countReferences(
+      organizationId,
+      entityType,
+      sourceId,
+    );
   }
 
   private async assertOwned(

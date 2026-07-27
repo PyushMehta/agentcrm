@@ -20,6 +20,7 @@ const NAV_LINKS = [
   { href: '/email', label: 'Email' },
   { href: '/admin/import-export', label: 'Import/Export' },
   { href: '/admin/settings/custom-fields', label: 'Custom Fields' },
+  { href: '/admin/duplicates', label: 'Duplicates' },
   { href: '/settings', label: 'Settings' },
 ];
 

@@ -24,6 +24,7 @@ import { AiSummaryCard } from '@/components/ai/ai-summary-card';
 import { AiRagPanel } from '@/components/rag/ai-rag-panel';
 import { EmailHistoryCard } from '@/components/email/email-history-card';
 import { CustomFieldsDisplay } from '@/components/custom-fields/custom-fields-display';
+import { DuplicateScannerModal } from '@/components/duplicates/duplicate-scanner-modal';
 
 export default function CompanyDetailsPage({
   params,
@@ -36,6 +37,7 @@ export default function CompanyDetailsPage({
   const [company, setCompany] = useState<Company | null>(null);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [isDuplicatesOpen, setIsDuplicatesOpen] = useState(false);
 
   useEffect(() => {
     if (!session) return;
@@ -141,6 +143,12 @@ export default function CompanyDetailsPage({
                 <Link href={`/activities/new?companyId=${company.id}`}>
                   <Button variant="outline">Log activity</Button>
                 </Link>
+                <Button
+                  variant="outline"
+                  onClick={() => setIsDuplicatesOpen(true)}
+                >
+                  Check for duplicates
+                </Button>
                 <Link href={`/companies/${company.id}/edit`}>
                   <Button variant="outline">Edit</Button>
                 </Link>
@@ -267,6 +275,16 @@ export default function CompanyDetailsPage({
                   })
                 }
                 logActivityHref={`/activities/new?companyId=${id}`}
+              />
+            )}
+
+            {session && (
+              <DuplicateScannerModal
+                open={isDuplicatesOpen}
+                onOpenChange={setIsDuplicatesOpen}
+                accessToken={session.accessToken}
+                fixedEntityType="COMPANY"
+                recordId={company.id}
               />
             )}
           </>

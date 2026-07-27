@@ -58,6 +58,15 @@ model Organization {
   updatedAt DateTime  @updatedAt @map("updated_at")
   deletedAt DateTime? @map("deleted_at")
 
+  // Sprint 18 — Duplicate Detection & Merge. `{ CONTACT: {aiThreshold,
+  // ruleBasedEnabled, ...}, COMPANY: {...}, DEAL: {...} }`, one small,
+  // rarely-written settings blob per Organization rather than a whole
+  // new table — same "Json for a small, evolving settings shape"
+  // precedent as Deal.metadata/Activity.metadata/Workflow.conditions.
+  // Absent (null) means "use the hardcoded defaults" — see
+  // DuplicateDetectionService's doc comment.
+  duplicateDetectionRules Json? @map("duplicate_detection_rules")
+
   memberships    Membership[]
   refreshTokens  RefreshToken[]
   contacts       Contact[]
@@ -80,6 +89,7 @@ model Organization {
   fieldMappings     FieldMapping[]
   customFields      CustomField[]
   customObjects     CustomObject[]
+  mergeHistory      MergeHistory[]
 
   @@map("organizations")
 }
@@ -120,6 +130,7 @@ model User {
   emailAccounts         EmailAccount[]
   notifications         Notification[]
   dataImports           DataImport[]
+  mergeHistory          MergeHistory[]
 
   @@map("users")
 }
@@ -1799,4 +1810,81 @@ model CustomObject {
 
   @@unique([organizationId, name])
   @@map("custom_objects")
+}
+
+// =============================================================================
+// Sprint 18 — Duplicate Detection & Merge
+//
+// Helps consolidate duplicate Contacts/Companies/Deals without losing data
+// or breaking relationships. Detection is read-only (AI-scored, with a
+// rule-based fallback — see README.md "Duplicate Detection & Merge"); a
+// merge is the one write path, transactional and permanent (no undo — see
+// MergeHistory's comment below).
+// =============================================================================
+
+enum MergeEntityType {
+  CONTACT
+  COMPANY
+  DEAL
+}
+
+enum MergeStatus {
+  SUCCESS
+  FAILED
+}
+
+// ---------------------------------------------------------------------------
+// MergeHistory — an append-only audit record of one executed merge, same
+// "never delete, only ever append" posture as Sprint 16's DataImport (see
+// that model's comment — identical reasoning: an audit trail that could be
+// silently deleted defeats its own purpose). Deliberately no `deletedAt`,
+// no `updatedAt` (a merge is written once, in its final state — there is no
+// follow-up mutation to a MergeHistory row, matching DataImport's "written
+// once, already in its final state" pattern). A `FAILED` row exists for the
+// same reason DataImport's does: the transaction rolled back, but the
+// ATTEMPT is still worth a permanent record.
+// ---------------------------------------------------------------------------
+model MergeHistory {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+
+  entityType MergeEntityType @map("entity_type")
+  // The record merged AWAY (soft-deleted on success) and the record
+  // merged INTO (still live, carrying the winning field values). Neither
+  // is a real foreign key — see the comment below on why.
+  sourceId   String          @map("source_id")
+  targetId   String          @map("target_id")
+
+  mergedById String @map("merged_by_id")
+
+  // { field: { source: <value>, target: <value>, winner: "source"|"target" } }
+  // for every field the merge strategy actually touched — the brief's
+  // "fields_kept/discarded" as one JSON object rather than two, so a
+  // single row answers "what changed AND what it changed from/to"
+  // without a second lookup.
+  fieldsKept      Json  @map("fields_kept")
+  fieldsDiscarded Json? @map("fields_discarded")
+
+  status MergeStatus
+  error  String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  mergedBy     User         @relation(fields: [mergedById], references: [id])
+
+  // `sourceId`/`targetId` are NOT `@relation` foreign keys to Contact/
+  // Company/Deal — deliberately, same polymorphic-reference reasoning as
+  // Sprint 14's `Notification.entityType`/`entityId`: one MergeHistory
+  // table serves three different target tables (Contact, Company, Deal),
+  // and `sourceId` in particular points at a record this very merge is
+  // about to soft-delete — a real FK constraint would make that either
+  // impossible (can't delete a row another table still hard-references)
+  // or require `ON DELETE SET NULL` semantics this codebase doesn't use
+  // anywhere else. The audit trail's job is "what happened," not "keep
+  // this pointer alive" — `entityType` + `sourceId`/`targetId` is enough
+  // to look either record up manually if ever needed.
+  @@index([organizationId, entityType, createdAt])
+  @@index([organizationId, sourceId, targetId])
+  @@map("merge_history")
 }

@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import { formatCurrency } from '@/lib/format';
 import { CustomFieldsDisplay } from '@/components/custom-fields/custom-fields-display';
+import { DuplicateScannerModal } from '@/components/duplicates/duplicate-scanner-modal';
 
 const STATUS_VARIANT: Record<Deal['status'], 'secondary' | 'outline'> = {
   OPEN: 'secondary',
@@ -61,6 +62,7 @@ export default function DealDetailsPage({
   const [pipeline, setPipeline] = useState<Pipeline | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isMoving, setIsMoving] = useState(false);
+  const [isDuplicatesOpen, setIsDuplicatesOpen] = useState(false);
 
   useEffect(() => {
     if (!session) return;
@@ -139,6 +141,12 @@ export default function DealDetailsPage({
                 </div>
               </div>
               <div className="flex shrink-0 gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => setIsDuplicatesOpen(true)}
+                >
+                  Check for duplicates
+                </Button>
                 <Link href={`/deals/${deal.id}/edit`}>
                   <Button variant="outline">Edit</Button>
                 </Link>
@@ -307,6 +315,16 @@ export default function DealDetailsPage({
                   getDealTimeline(session.accessToken, id, { page, limit: 10 })
                 }
                 logActivityHref={`/activities/new?dealId=${id}`}
+              />
+            )}
+
+            {session && (
+              <DuplicateScannerModal
+                open={isDuplicatesOpen}
+                onOpenChange={setIsDuplicatesOpen}
+                accessToken={session.accessToken}
+                fixedEntityType="DEAL"
+                recordId={deal.id}
               />
             )}
           </>

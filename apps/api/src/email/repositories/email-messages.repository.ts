@@ -247,4 +247,36 @@ export class EmailMessagesRepository {
       take: limit,
     });
   }
+
+  /** Sprint 18 (Duplicate Detection & Merge) — bulk-repoints every
+   * EmailMessage's `contactId`/`companyId` from the record being merged
+   * away to the one it's merged into (the auto-linking Sprint 13's
+   * `EmailLinkingService` originally set). */
+  async reassignReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY',
+    sourceId: string,
+    targetId: string,
+    client: PrismaTransactionClient = this.prisma,
+  ): Promise<number> {
+    const column = entityType === 'CONTACT' ? 'contactId' : 'companyId';
+    const result = await client.emailMessage.updateMany({
+      where: { organizationId, [column]: sourceId },
+      data: { [column]: targetId },
+    });
+    return result.count;
+  }
+
+  /** Sprint 18 — the read-only count behind a merge preview's "N
+   * emails affected." */
+  countReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY',
+    sourceId: string,
+  ): Promise<number> {
+    const column = entityType === 'CONTACT' ? 'contactId' : 'companyId';
+    return this.prisma.emailMessage.count({
+      where: { organizationId, [column]: sourceId },
+    });
+  }
 }

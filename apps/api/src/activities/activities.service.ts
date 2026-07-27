@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import type { PrismaTransactionClient } from '../prisma/prisma.service';
 import {
   ActivitiesRepository,
   ActivityFilters,
@@ -315,6 +316,47 @@ export class ActivitiesService {
       throw new NotFoundException(`Activity ${id} was not found.`);
     }
     await this.activitiesRepository.softDelete(id);
+  }
+
+  /** Used by MergeService (Sprint 18) — every Activity's `contactId`/
+   * `companyId`/`dealId` (whichever matches `entityType`) is repointed
+   * from the record being merged away to the one it's merged into. A
+   * bulk reassignment, not a business-rule write — see
+   * `ContactsService.reassignCompanyReferences`'s matching comment.
+   * (Sprint 18's brief also names `createdById` and `@-mentions` as
+   * Activity relationships a merge should touch — neither applies:
+   * `createdById`/`ActivityMention.userId` both reference the CRM
+   * `User` who logged/was tagged on the Activity, never the Contact/
+   * Company/Deal being merged. See README.md "Duplicate Detection &
+   * Merge §What doesn't get reassigned, and why.") */
+  async reassignEntityReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY' | 'DEAL',
+    sourceId: string,
+    targetId: string,
+    client: PrismaTransactionClient,
+  ): Promise<void> {
+    await this.activitiesRepository.reassignReferences(
+      organizationId,
+      entityType,
+      sourceId,
+      targetId,
+      client,
+    );
+  }
+
+  /** Used by MergeService (Sprint 18) for a merge preview's "N
+   * Activities affected" count. */
+  countEntityReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY' | 'DEAL',
+    sourceId: string,
+  ): Promise<number> {
+    return this.activitiesRepository.countReferences(
+      organizationId,
+      entityType,
+      sourceId,
+    );
   }
 
   async pin(id: string, organizationId: string): Promise<ActivityResponseDto> {

@@ -52,6 +52,15 @@ import type { WorkflowEventEntity } from '../workflows/interfaces/workflow-event
  * firing one `CONTACT_CREATED` event — and therefore one Notification
  * and one Workflow run — per imported row; every other caller is
  * unaffected by either option.
+ *
+ * Sprint 18: `update`/`remove` gained the same optional `options.client`
+ * — `MergeService` (apps/api/src/duplicate-detection/) calls `update()`
+ * to write a merge's winning field values onto the target Contact and
+ * `remove()` to soft-delete the source Contact, both inside one shared
+ * `prisma.$transaction()` alongside every other table a merge touches —
+ * reusing this exact method's dedup checking and tag resolution rather
+ * than a parallel merge-write path, same "every write goes through the
+ * real Service" invariant Sprint 16's import reuse established.
  */
 @Injectable()
 export class ContactsService {
@@ -207,14 +216,20 @@ export class ContactsService {
     organizationId: string,
     createdById: string,
     dto: UpdateContactDto,
+    options?: { client?: PrismaTransactionClient },
   ): Promise<ContactResponseDto> {
-    const existing = await this.contactsRepository.findById(id, organizationId);
+    const client = options?.client;
+    const existing = await this.contactsRepository.findById(
+      id,
+      organizationId,
+      client,
+    );
     if (!existing) {
       throw new NotFoundException(`Contact ${id} was not found.`);
     }
 
     if (dto.email && dto.email !== existing.email) {
-      await this.assertEmailAvailable(organizationId, dto.email, id);
+      await this.assertEmailAvailable(organizationId, dto.email, id, client);
     }
 
     if (dto.companyId && dto.companyId !== existing.companyId) {
@@ -230,6 +245,7 @@ export class ContactsService {
         organizationId,
         createdById,
         dto.tags,
+        client,
       );
       tagIds = tags.map((tag) => tag.id);
     }
@@ -257,32 +273,65 @@ export class ContactsService {
       ) as Prisma.InputJsonValue;
     }
 
-    const updated = await this.contactsRepository.update(id, {
-      firstName: dto.firstName,
-      lastName: dto.lastName,
-      email: dto.email,
-      phone: dto.phone,
-      companyId: dto.companyId,
-      jobTitle: dto.jobTitle,
-      status: dto.status,
-      source: dto.source,
-      notes: dto.notes,
-      website: dto.website,
-      linkedin: dto.linkedin,
-      timezone: dto.timezone,
-      customFields,
-      tagIds,
-    });
+    const updated = await this.contactsRepository.update(
+      id,
+      {
+        firstName: dto.firstName,
+        lastName: dto.lastName,
+        email: dto.email,
+        phone: dto.phone,
+        companyId: dto.companyId,
+        jobTitle: dto.jobTitle,
+        status: dto.status,
+        source: dto.source,
+        notes: dto.notes,
+        website: dto.website,
+        linkedin: dto.linkedin,
+        timezone: dto.timezone,
+        customFields,
+        tagIds,
+      },
+      client,
+    );
 
     return ContactResponseDto.fromEntity(updated);
   }
 
-  async remove(id: string, organizationId: string): Promise<void> {
-    const existing = await this.contactsRepository.findById(id, organizationId);
+  async remove(
+    id: string,
+    organizationId: string,
+    options?: { client?: PrismaTransactionClient },
+  ): Promise<void> {
+    const client = options?.client;
+    const existing = await this.contactsRepository.findById(
+      id,
+      organizationId,
+      client,
+    );
     if (!existing) {
       throw new NotFoundException(`Contact ${id} was not found.`);
     }
-    await this.contactsRepository.softDelete(id);
+    await this.contactsRepository.softDelete(id, client);
+  }
+
+  /** Used by MergeService (Sprint 18) when merging two Companies —
+   * every Contact whose `companyId` points at the Company being merged
+   * away gets repointed at the surviving Company, inside the same
+   * transaction. A bulk reassignment, not a business-rule write (no
+   * dedup check, no tag resolution, no workflow event) — see
+   * `ContactsRepository.reassignCompany`. */
+  async reassignCompanyReferences(
+    organizationId: string,
+    sourceCompanyId: string,
+    targetCompanyId: string,
+    client: PrismaTransactionClient,
+  ): Promise<void> {
+    await this.contactsRepository.reassignCompany(
+      organizationId,
+      sourceCompanyId,
+      targetCompanyId,
+      client,
+    );
   }
 
   /** Used by ActivitiesService (Sprint 4) to verify a client-supplied

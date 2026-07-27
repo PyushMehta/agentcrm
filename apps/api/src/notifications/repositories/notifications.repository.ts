@@ -165,4 +165,38 @@ export class NotificationsRepository {
   ): Promise<Notification> {
     return client.notification.delete({ where: { id } });
   }
+
+  /** Sprint 18 (Duplicate Detection & Merge) — repoints every
+   * Notification's polymorphic `entityId` (for the matching lowercase
+   * `entityType` — see `notification-formatter.util.ts`'s literal
+   * `'contact'`/`'company'`/`'deal'` values) from the record being
+   * merged away to the one it's merged into, across every User in the
+   * Organization (a Notification is user-private, but a merge fixes up
+   * historical references for everyone who has one, not just the
+   * merging User). */
+  async reassignReferences(
+    organizationId: string,
+    entityType: string,
+    sourceId: string,
+    targetId: string,
+    client: PrismaTransactionClient = this.prisma,
+  ): Promise<number> {
+    const result = await client.notification.updateMany({
+      where: { organizationId, entityType, entityId: sourceId },
+      data: { entityId: targetId },
+    });
+    return result.count;
+  }
+
+  /** Sprint 18 — the read-only count behind a merge preview's "N
+   * notifications affected." */
+  countReferences(
+    organizationId: string,
+    entityType: string,
+    sourceId: string,
+  ): Promise<number> {
+    return this.prisma.notification.count({
+      where: { organizationId, entityType, entityId: sourceId },
+    });
+  }
 }

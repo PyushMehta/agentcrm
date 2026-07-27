@@ -23,5 +23,11 @@ import { NotificationsRepository } from './repositories/notifications.repository
     NotificationDeliveryService,
     NotificationsRepository,
   ],
+  // Sprint 18: exported so DuplicateDetectionModule can inject
+  // NotificationsService (to reassign Notification.entityId during a
+  // merge) — the one INBOUND dependency this module now has; the class
+  // comment above is about OUTBOUND dependencies (this module never
+  // imports another feature module), which is unaffected.
+  exports: [NotificationsService],
 })
 export class NotificationsModule {}

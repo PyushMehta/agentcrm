@@ -249,13 +249,25 @@ export class DealsService {
     return deals.map((deal) => DealBoardCardDto.fromEntity(deal));
   }
 
+  /** Sprint 18: `options.client` — see the matching note on
+   * `ContactsService.update`. `options.emitEvents` (default `true`)
+   * lets `MergeService` write a merge's winning field values onto the
+   * target Deal without firing a `DEAL_UPDATED` event for what isn't a
+   * real user-driven edit — same reasoning as `create()`'s
+   * `emitEvents` option (Sprint 16). */
   async update(
     id: string,
     organizationId: string,
     userId: string,
     dto: UpdateDealDto,
+    options?: { client?: PrismaTransactionClient; emitEvents?: boolean },
   ): Promise<DealResponseDto> {
-    const existing = await this.dealsRepository.findById(id, organizationId);
+    const client = options?.client;
+    const existing = await this.dealsRepository.findById(
+      id,
+      organizationId,
+      client,
+    );
     if (!existing) {
       throw new NotFoundException(`Deal ${id} was not found.`);
     }
@@ -285,6 +297,7 @@ export class DealsService {
         organizationId,
         existing.createdById,
         dto.tags,
+        client,
       );
       tagIds = tags.map((tag) => tag.id);
     }
@@ -308,32 +321,38 @@ export class DealsService {
       ) as Prisma.InputJsonValue;
     }
 
-    const updated = await this.dealsRepository.update(id, {
-      companyId: dto.companyId,
-      primaryContactId: dto.primaryContactId,
-      ownerId: dto.ownerId,
-      name: dto.name,
-      description: dto.description,
-      value:
-        dto.value === undefined ? undefined : BigInt(Math.round(dto.value)),
-      currency: dto.currency,
-      probability: dto.probability,
-      expectedCloseDate: dto.expectedCloseDate
-        ? new Date(dto.expectedCloseDate)
-        : undefined,
-      priority: dto.priority,
-      metadata: dto.metadata as Prisma.InputJsonValue | undefined,
-      customFields,
-      tagIds,
-    });
+    const updated = await this.dealsRepository.update(
+      id,
+      {
+        companyId: dto.companyId,
+        primaryContactId: dto.primaryContactId,
+        ownerId: dto.ownerId,
+        name: dto.name,
+        description: dto.description,
+        value:
+          dto.value === undefined ? undefined : BigInt(Math.round(dto.value)),
+        currency: dto.currency,
+        probability: dto.probability,
+        expectedCloseDate: dto.expectedCloseDate
+          ? new Date(dto.expectedCloseDate)
+          : undefined,
+        priority: dto.priority,
+        metadata: dto.metadata as Prisma.InputJsonValue | undefined,
+        customFields,
+        tagIds,
+      },
+      client,
+    );
 
     const response = DealResponseDto.fromEntity(updated);
-    await this.emitWorkflowEvent(
-      'DEAL_UPDATED',
-      organizationId,
-      userId,
-      this.buildDealEventEntity(response),
-    );
+    if (options?.emitEvents !== false) {
+      await this.emitWorkflowEvent(
+        'DEAL_UPDATED',
+        organizationId,
+        userId,
+        this.buildDealEventEntity(response),
+      );
+    }
     return response;
   }
 
@@ -379,12 +398,56 @@ export class DealsService {
     return response;
   }
 
-  async remove(id: string, organizationId: string): Promise<void> {
-    const existing = await this.dealsRepository.findById(id, organizationId);
+  async remove(
+    id: string,
+    organizationId: string,
+    options?: { client?: PrismaTransactionClient },
+  ): Promise<void> {
+    const client = options?.client;
+    const existing = await this.dealsRepository.findById(
+      id,
+      organizationId,
+      client,
+    );
     if (!existing) {
       throw new NotFoundException(`Deal ${id} was not found.`);
     }
-    await this.dealsRepository.softDelete(id);
+    await this.dealsRepository.softDelete(id, client);
+  }
+
+  /** Used by MergeService (Sprint 18) — a Contact merge repoints every
+   * Deal's `primaryContactId`, a Company merge repoints every Deal's
+   * `companyId`, from the record being merged away to the one it's
+   * merged into. A bulk reassignment, not a business-rule write — see
+   * `ContactsService.reassignCompanyReferences`'s matching comment. */
+  async reassignEntityReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY',
+    sourceId: string,
+    targetId: string,
+    client: PrismaTransactionClient,
+  ): Promise<void> {
+    await this.dealsRepository.reassignReferences(
+      organizationId,
+      entityType,
+      sourceId,
+      targetId,
+      client,
+    );
+  }
+
+  /** Used by MergeService (Sprint 18) for a merge preview's "N Deals
+   * affected" count. */
+  countEntityReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY',
+    sourceId: string,
+  ): Promise<number> {
+    return this.dealsRepository.countReferences(
+      organizationId,
+      entityType,
+      sourceId,
+    );
   }
 
   /** Used by ActivitiesService (Sprint 5 extends Sprint 4's Activity

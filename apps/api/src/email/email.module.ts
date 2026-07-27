@@ -33,5 +33,11 @@ import { CompaniesModule } from '../companies/companies.module';
     SmtpProvider,
     ImapProvider,
   ],
+  // Sprint 18: exported so DuplicateDetectionModule can inject
+  // EmailService (to reassign EmailMessage.contactId/companyId during a
+  // merge) — only the Service, never EmailMessagesRepository, same
+  // "one Repository per table" rule as every other cross-module export
+  // in this codebase.
+  exports: [EmailService],
 })
 export class EmailModule {}

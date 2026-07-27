@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { EmailAccount } from '@prisma/client';
 import type { SyncEmailAccountResult } from '@agentcrm/types';
+import type { PrismaTransactionClient } from '../prisma/prisma.service';
 import { EmailAccountsRepository } from './repositories/email-accounts.repository';
 import { EmailMessagesRepository } from './repositories/email-messages.repository';
 import { EmailCredentialCipher } from './crypto/email-credential-cipher';
@@ -280,6 +281,41 @@ export class EmailService {
       limit,
     );
     return messages.map((item) => EmailMessageResponseDto.fromEntity(item));
+  }
+
+  /** Used by MergeService (Sprint 18) — every EmailMessage's
+   * `contactId`/`companyId` is repointed from the record being merged
+   * away to the one it's merged into. A bulk reassignment, not a
+   * business-rule write — see `ContactsService.
+   * reassignCompanyReferences`'s matching comment. */
+  async reassignEntityReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY',
+    sourceId: string,
+    targetId: string,
+    client: PrismaTransactionClient,
+  ): Promise<void> {
+    await this.messagesRepository.reassignReferences(
+      organizationId,
+      entityType,
+      sourceId,
+      targetId,
+      client,
+    );
+  }
+
+  /** Used by MergeService (Sprint 18) for a merge preview's "N emails
+   * affected" count. */
+  countEntityReferences(
+    organizationId: string,
+    entityType: 'CONTACT' | 'COMPANY',
+    sourceId: string,
+  ): Promise<number> {
+    return this.messagesRepository.countReferences(
+      organizationId,
+      entityType,
+      sourceId,
+    );
   }
 
   private async getOwnedAccount(

@@ -179,22 +179,27 @@ export class CompaniesService {
     );
   }
 
+  /** Sprint 18: `options.client` — see the matching note on
+   * `ContactsService.update`. */
   async update(
     id: string,
     organizationId: string,
     createdById: string,
     dto: UpdateCompanyDto,
+    options?: { client?: PrismaTransactionClient },
   ): Promise<CompanyResponseDto> {
+    const client = options?.client;
     const existing = await this.companiesRepository.findById(
       id,
       organizationId,
+      client,
     );
     if (!existing) {
       throw new NotFoundException(`Company ${id} was not found.`);
     }
 
     if (dto.domain && dto.domain !== existing.domain) {
-      await this.assertDomainAvailable(organizationId, dto.domain, id);
+      await this.assertDomainAvailable(organizationId, dto.domain, id, client);
     }
 
     let tagIds: string[] | undefined;
@@ -203,6 +208,7 @@ export class CompaniesService {
         organizationId,
         createdById,
         dto.tags,
+        client,
       );
       tagIds = tags.map((tag) => tag.id);
     }
@@ -226,44 +232,56 @@ export class CompaniesService {
       ) as Prisma.InputJsonValue;
     }
 
-    const updated = await this.companiesRepository.update(id, {
-      name: dto.name,
-      legalName: dto.legalName,
-      website: dto.website,
-      domain: dto.domain,
-      email: dto.email,
-      phone: dto.phone,
-      industry: dto.industry,
-      employeeCount: dto.employeeCount,
-      annualRevenue:
-        dto.annualRevenue === undefined ? undefined : BigInt(dto.annualRevenue),
-      description: dto.description,
-      linkedin: dto.linkedin,
-      twitter: dto.twitter,
-      addressLine1: dto.addressLine1,
-      addressLine2: dto.addressLine2,
-      city: dto.city,
-      state: dto.state,
-      country: dto.country,
-      postalCode: dto.postalCode,
-      timezone: dto.timezone,
-      notes: dto.notes,
-      customFields,
-      tagIds,
-    });
+    const updated = await this.companiesRepository.update(
+      id,
+      {
+        name: dto.name,
+        legalName: dto.legalName,
+        website: dto.website,
+        domain: dto.domain,
+        email: dto.email,
+        phone: dto.phone,
+        industry: dto.industry,
+        employeeCount: dto.employeeCount,
+        annualRevenue:
+          dto.annualRevenue === undefined
+            ? undefined
+            : BigInt(dto.annualRevenue),
+        description: dto.description,
+        linkedin: dto.linkedin,
+        twitter: dto.twitter,
+        addressLine1: dto.addressLine1,
+        addressLine2: dto.addressLine2,
+        city: dto.city,
+        state: dto.state,
+        country: dto.country,
+        postalCode: dto.postalCode,
+        timezone: dto.timezone,
+        notes: dto.notes,
+        customFields,
+        tagIds,
+      },
+      client,
+    );
 
     return CompanyResponseDto.fromEntity(updated);
   }
 
-  async remove(id: string, organizationId: string): Promise<void> {
+  async remove(
+    id: string,
+    organizationId: string,
+    options?: { client?: PrismaTransactionClient },
+  ): Promise<void> {
+    const client = options?.client;
     const existing = await this.companiesRepository.findById(
       id,
       organizationId,
+      client,
     );
     if (!existing) {
       throw new NotFoundException(`Company ${id} was not found.`);
     }
-    await this.companiesRepository.softDelete(id);
+    await this.companiesRepository.softDelete(id, client);
   }
 
   async getContacts(

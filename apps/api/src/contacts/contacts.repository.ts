@@ -245,4 +245,23 @@ export class ContactsRepository {
       data: { deletedAt: new Date() },
     });
   }
+
+  /** Sprint 18 (Duplicate Detection & Merge) — bulk-repoints every
+   * Contact's `companyId` from a Company being merged away to the
+   * Company it's merged into. Scoped by `organizationId` for the same
+   * reason every other method here is, even though `companyId` alone
+   * would already be unambiguous — consistency with this Repository's
+   * one rule: every query is Organization-scoped first. */
+  async reassignCompany(
+    organizationId: string,
+    sourceCompanyId: string,
+    targetCompanyId: string,
+    client: PrismaTransactionClient = this.prisma,
+  ): Promise<number> {
+    const result = await client.contact.updateMany({
+      where: { organizationId, companyId: sourceCompanyId },
+      data: { companyId: targetCompanyId },
+    });
+    return result.count;
+  }
 }

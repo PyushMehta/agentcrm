@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { Organization } from '@prisma/client';
+import { Organization, Prisma } from '@prisma/client';
 import {
   PrismaService,
   PrismaTransactionClient,
@@ -33,5 +33,20 @@ export class OrganizationsRepository {
     client: PrismaTransactionClient = this.prisma,
   ): Promise<Organization> {
     return client.organization.create({ data });
+  }
+
+  /** Sprint 18 (Duplicate Detection & Merge) — `PATCH
+   * /duplicate-detection/rules`'s one write. Reads go through
+   * `findById` (already returns the full row, `duplicateDetectionRules`
+   * included) — no dedicated read method needed. */
+  updateDuplicateDetectionRules(
+    id: string,
+    rules: Prisma.InputJsonValue,
+    client: PrismaTransactionClient = this.prisma,
+  ): Promise<Organization> {
+    return client.organization.update({
+      where: { id },
+      data: { duplicateDetectionRules: rules },
+    });
   }
 }

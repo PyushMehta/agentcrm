@@ -23,6 +23,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { LeadsModule } from './leads/leads.module';
 import { ImportExportModule } from './import-export/import-export.module';
 import { CustomFieldsModule } from './custom-fields/custom-fields.module';
+import { DuplicateDetectionModule } from './duplicate-detection/duplicate-detection.module';
 import { HealthModule } from './health/health.module';
 
 @Module({
@@ -61,6 +62,7 @@ import { HealthModule } from './health/health.module';
     LeadsModule,
     ImportExportModule,
     CustomFieldsModule,
+    DuplicateDetectionModule,
     HealthModule,
   ],
 })

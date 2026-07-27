@@ -23,3 +23,4 @@ export * from './notifications';
 export * from './leads';
 export * from './import-export';
 export * from './custom-fields';
+export * from './duplicate-detection';

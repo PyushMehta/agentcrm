@@ -1,5 +1,5 @@
 import { Injectable, InternalServerErrorException } from '@nestjs/common';
-import { Organization } from '@prisma/client';
+import { Organization, Prisma } from '@prisma/client';
 import { PrismaTransactionClient } from '../prisma/prisma.service';
 import { OrganizationsRepository } from './organizations.repository';
 import { slugify } from './utils/slugify';
@@ -50,6 +50,21 @@ export class OrganizationsService {
     // messages, not generic failures."
     throw new InternalServerErrorException(
       `Could not generate a unique organization slug for "${name}" after ${MAX_SLUG_ATTEMPTS} attempts.`,
+    );
+  }
+
+  /** Used by DuplicateDetectionService (Sprint 18) to persist
+   * `PATCH /duplicate-detection/rules`. `rules` is the whole
+   * `{ CONTACT: {...}, COMPANY: {...}, DEAL: {...} }` blob — the
+   * caller is responsible for merging in the one entity type it
+   * actually changed (see DuplicateDetectionService.updateRules). */
+  updateDuplicateDetectionRules(
+    id: string,
+    rules: Prisma.InputJsonValue,
+  ): Promise<Organization> {
+    return this.organizationsRepository.updateDuplicateDetectionRules(
+      id,
+      rules,
     );
   }
 }

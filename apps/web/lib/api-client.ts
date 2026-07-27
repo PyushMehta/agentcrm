@@ -55,6 +55,17 @@ import type {
   CustomFieldsCatalog,
   CustomFieldsQueryParams,
   UpdateCustomFieldInput,
+  DetectDuplicatesQueryParams,
+  DuplicateDetectionRules,
+  DuplicateMatch,
+  MergeExecuteResult,
+  MergeHistoryQueryParams,
+  MergeHistoryRecord,
+  MergePreviewResult,
+  MergeRequestInput,
+  ScorePairInput,
+  ScorePairResult,
+  UpdateDuplicateDetectionRulesInput,
   Lead,
   LeadsQueryParams,
   MarkAllReadResult,
@@ -1476,4 +1487,96 @@ export function getCustomFieldsCatalog(
   accessToken: string,
 ): Promise<CustomFieldsCatalog> {
   return apiFetch('/admin/custom-fields-catalog', { accessToken });
+}
+
+// --- Duplicate Detection & Merge (Sprint 18) ------------------------------
+
+export function scanDuplicates(
+  accessToken: string,
+  params: DetectDuplicatesQueryParams,
+): Promise<PaginatedResult<DuplicateMatch>> {
+  const search = new URLSearchParams();
+  search.set('entityType', params.entityType);
+  if (params.scoreThreshold !== undefined)
+    search.set('scoreThreshold', String(params.scoreThreshold));
+  if (params.method) search.set('method', params.method);
+  if (params.recordId) search.set('recordId', params.recordId);
+  if (params.page) search.set('page', String(params.page));
+  if (params.limit) search.set('limit', String(params.limit));
+  return apiFetch(`/duplicate-detection/scan?${search.toString()}`, {
+    method: 'POST',
+    accessToken,
+  });
+}
+
+export function scoreDuplicatePair(
+  accessToken: string,
+  input: ScorePairInput,
+): Promise<ScorePairResult> {
+  return apiFetch('/duplicate-detection/score-pair', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function getDuplicateDetectionRules(
+  accessToken: string,
+  entityType: DetectDuplicatesQueryParams['entityType'],
+): Promise<DuplicateDetectionRules> {
+  return apiFetch(`/duplicate-detection/rules?entityType=${entityType}`, {
+    accessToken,
+  });
+}
+
+export function updateDuplicateDetectionRules(
+  accessToken: string,
+  input: UpdateDuplicateDetectionRulesInput,
+): Promise<DuplicateDetectionRules> {
+  return apiFetch('/duplicate-detection/rules', {
+    method: 'PATCH',
+    body: input,
+    accessToken,
+  });
+}
+
+export function previewMerge(
+  accessToken: string,
+  input: MergeRequestInput,
+): Promise<MergePreviewResult> {
+  return apiFetch('/merge/preview', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function executeMerge(
+  accessToken: string,
+  input: MergeRequestInput,
+): Promise<MergeExecuteResult> {
+  return apiFetch('/merge/execute', {
+    method: 'POST',
+    body: input,
+    accessToken,
+  });
+}
+
+export function listMergeHistory(
+  accessToken: string,
+  params: MergeHistoryQueryParams = {},
+): Promise<PaginatedResult<MergeHistoryRecord>> {
+  const search = new URLSearchParams();
+  if (params.entityType) search.set('entityType', params.entityType);
+  if (params.page) search.set('page', String(params.page));
+  if (params.limit) search.set('limit', String(params.limit));
+  const qs = search.toString();
+  return apiFetch(`/merge/history${qs ? `?${qs}` : ''}`, { accessToken });
+}
+
+export function getMergeHistoryDetail(
+  accessToken: string,
+  id: string,
+): Promise<MergeHistoryRecord> {
+  return apiFetch(`/merge/history/${id}`, { accessToken });
 }

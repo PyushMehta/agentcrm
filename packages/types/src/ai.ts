@@ -166,3 +166,29 @@ export interface AiLeadScoreUnavailable {
 }
 
 export type AiLeadScoreResponse = AiLeadScoreSuccess | AiLeadScoreUnavailable;
+
+/**
+ * Structured AI Duplicate Score contract — Sprint 18 (Duplicate
+ * Detection & Merge), `POST /duplicate-detection/score-pair`. Same
+ * discriminated-union pattern as every other AI feature in this app —
+ * `status: 'unavailable'` is the honest response when the provider is
+ * unreachable/unconfigured, never a fabricated score standing in for a
+ * real failure (see `DuplicateDetectionService`'s rule-based fallback
+ * for what actually backs a scan when this happens).
+ */
+export interface AiDuplicateScoreSuccess {
+  status: 'ok';
+  score: number;
+  reasoning: string;
+  matchedFields: string[];
+  generatedAt: string;
+  model: string;
+}
+
+export interface AiDuplicateScoreUnavailable {
+  status: 'unavailable';
+  message: string;
+}
+
+export type AiDuplicateScoreResponse =
+  AiDuplicateScoreSuccess | AiDuplicateScoreUnavailable;
